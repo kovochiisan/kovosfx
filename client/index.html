@@ -1,0 +1,111 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KOVOSFX</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+    <div class="app">
+        <header class="header">
+            <div class="brand">
+                <div class="brand-icon">K</div>
+                <div class="brand-text">
+                    <h1>KOVOSFX</h1>
+                    <span>SOUND EFFECT LIBRARY</span>
+                </div>
+            </div>
+
+            <button id="settingsBtn" class="icon-button" title="Settings">
+                ⚙
+            </button>
+        </header>
+
+        <section class="library-bar">
+            <div class="library-info">
+                <span class="status-dot" id="statusDot"></span>
+                <span id="libraryStatus">No library selected</span>
+            </div>
+
+            <button id="selectFolderBtn" class="secondary-button">
+                Select Folder
+            </button>
+        </section>
+
+        <section class="search-section">
+            <div class="search-box">
+                <span class="search-icon">⌕</span>
+                <input
+                    id="searchInput"
+                    type="text"
+                    placeholder="Search sound effects..."
+                    autocomplete="off"
+                >
+                <button id="clearSearchBtn" class="clear-button" title="Clear search">
+                    ×
+                </button>
+            </div>
+        </section>
+
+        <nav class="tabs" aria-label="Sound effect filters">
+            <button class="tab active" data-filter="all">All Sounds</button>
+            <button class="tab" data-filter="favorites">Favorites</button>
+        </nav>
+
+        <section class="category-section">
+            <label for="categorySelect">CATEGORY</label>
+            <select id="categorySelect">
+                <option value="all">All Categories</option>
+            </select>
+        </section>
+
+        <section class="library-content">
+            <div class="results-header">
+                <span id="resultsLabel">SOUND EFFECTS</span>
+                <span id="resultsCount">0 sounds</span>
+            </div>
+
+            <div id="soundList" class="sound-list">
+                <div class="empty-state" id="emptyState">
+                    <div class="empty-icon">♫</div>
+                    <h2>Your library starts here</h2>
+                    <p>Select a folder containing your sound effects to get started.</p>
+                    <button id="emptySelectFolderBtn" class="primary-button">
+                        Browse Sound Library
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <footer class="footer">
+            <div class="now-playing">
+                <div class="playing-indicator" id="playingIndicator">
+                    <span></span><span></span><span></span>
+                </div>
+                <div class="playing-info">
+                    <strong id="nowPlayingName">Nothing playing</strong>
+                    <span id="nowPlayingStatus">Preview a sound to listen</span>
+                </div>
+            </div>
+
+            <div class="footer-actions">
+                <button id="stopPreviewBtn" class="secondary-button" disabled>
+                    Stop
+                </button>
+                <button id="insertBtn" class="primary-button" disabled>
+                    Insert at Playhead
+                </button>
+            </div>
+        </footer>
+
+        <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    </div>
+
+    <script src="CSInterface.js"></script>
+    <script src="main.js"></script>
+</body>
+</html>
