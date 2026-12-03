@@ -11,6 +11,10 @@ import {
   Check,
   AlertCircle,
   X,
+  ArrowUp,
+  ChevronRight,
+  HardDrive,
+  Home,
 } from "lucide-react";
 import "./App.css";
 
@@ -501,6 +505,161 @@ function SoundWaveform({ sound, active, audio, command }) {
   );
 }
 
+function FolderPicker({ currentFolder, loading, error, onClearError, onCancel, onSelect }) {
+  const initialFolder = currentFolder || (os ? os.homedir() : "");
+  const [location, setLocation] = useState(initialFolder);
+  const [address, setAddress] = useState(initialFolder);
+  const [entries, setEntries] = useState([]);
+  const [ready, setReady] = useState(false);
+  const [reading, setReading] = useState(true);
+  const [browseError, setBrowseError] = useState("");
+  const [nativeBusy, setNativeBusy] = useState(false);
+  const dialogRef = useRef(null);
+  const addressRef = useRef(null);
+  const mountedRef = useRef(true);
+  const windows = os && os.platform() === "win32";
+
+  const navigate = (target) => {
+    onClearError();
+    setBrowseError("");
+    setReady(false);
+    setReading(true);
+    setEntries([]);
+    setAddress(target);
+    // A repeated location is already handled by the reload button / address submit.
+    setLocation(target);
+    setRevision((value) => value + 1);
+    if (addressRef.current) addressRef.current.focus();
+  };
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const previous = document.activeElement;
+    if (addressRef.current) addressRef.current.focus();
+    return () => {
+      mountedRef.current = false;
+      if (previous && previous.isConnected && typeof previous.focus === "function") previous.focus();
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function listFolders() {
+      setReading(true);
+      setReady(false);
+      setEntries([]);
+      setBrowseError("");
+      try {
+        if (!fs || !path) throw new Error("Local folder access is unavailable outside CEP.");
+        let folders;
+        if (!location && windows) {
+          const drives = Array.from({ length: 26 }, (_, i) => `${String.fromCharCode(65 + i)}:\\`);
+          const found = await Promise.all(drives.map(async (drive) => {
+            try { const stat = await fsCall("stat", drive); return stat.isDirectory() ? { name: drive, path: drive } : null; }
+            catch (_) { return null; }
+          }));
+          folders = found.filter(Boolean);
+        } else {
+          if (!location || !path.isAbsolute(location)) throw new Error("Enter an absolute folder path.");
+          const children = await fsCall("readdir", location, { withFileTypes: true });
+          folders = children.filter((entry) => entry.isDirectory()).map((entry) => ({ name: entry.name, path: path.join(location, entry.name) }));
+          folders.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+        }
+        if (!active) return;
+        setEntries(folders);
+        setReady(Boolean(location));
+      } catch (err) {
+        if (active) setBrowseError(err.code === "EACCES" || err.code === "EPERM" ? "Access denied. Choose another folder." : err.code === "ENOENT" ? "Folder not found. Check the path." : err.message || "Could not open this folder.");
+      } finally {
+        if (active) setReading(false);
+      }
+    }
+    listFolders();
+    return () => { active = false; };
+  }, [location, revision, windows]);
+
+  const openAddress = () => {
+    const value = address.trim().replace(/^"(.*)"$/, "$1");
+    if (!path || !path.isAbsolute(value)) { setBrowseError("Enter a complete folder path, such as D:\\Sound Effects."); return; }
+    navigate(path.normalize(value));
+  };
+  const up = () => {
+    if (!path || !location) return;
+    const parent = path.dirname(location);
+    if (parent !== location) navigate(parent);
+    else if (windows) navigate("");
+  };
+  const openNative = () => {
+    setNativeBusy(true);
+    setBrowseError("");
+    try {
+      const bridge = new window.CSInterface();
+      bridge.evalScript("kovosfxChooseFolder()", (result) => {
+        if (!mountedRef.current) return;
+        setNativeBusy(false);
+        if (typeof result === "string" && result && path && path.isAbsolute(result)) navigate(path.normalize(result));
+        else if (result && result !== "undefined" && result !== "null") setBrowseError("Windows folder picker is unavailable. Browse here instead.");
+      });
+    } catch (_) {
+      setNativeBusy(false);
+      setBrowseError("Windows folder picker is unavailable. Browse here instead.");
+    }
+  };
+  const canSelect = ready && !reading && !loading && !nativeBusy && address === location;
+  return (
+    <div className="kovosfx-picker-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !loading && !nativeBusy) onCancel(); }}>
+      <section ref={dialogRef} className="kovosfx-picker" role="dialog" aria-modal="true" aria-labelledby="kovosfx-picker-title" tabIndex={-1} onKeyDown={(event) => {
+        if (event.key === "Escape" && !loading && !nativeBusy) { event.preventDefault(); event.stopPropagation(); onCancel(); }
+        if (event.key === "Tab") {
+          const controls = Array.from(dialogRef.current.querySelectorAll('button:not([disabled]), input:not([disabled])'));
+          const first = controls[0], last = controls[controls.length - 1];
+          if (!first) { event.preventDefault(); dialogRef.current.focus(); }
+          else if (event.shiftKey && (document.activeElement === first || !controls.includes(document.activeElement))) { event.preventDefault(); last.focus(); }
+          else if (!event.shiftKey && (document.activeElement === last || !controls.includes(document.activeElement))) { event.preventDefault(); first.focus(); }
+        }
+      }}>
+        <header className="kovosfx-picker-header">
+          <div className="kovosfx-picker-symbol"><FolderOpen size={21} /></div>
+          <div className="kovosfx-picker-title"><h2 id="kovosfx-picker-title">Select sound library</h2><p>Choose a folder to index your sound effects.</p></div>
+          <button type="button" className="kovosfx-icon-button" aria-label="Close folder picker" disabled={loading || nativeBusy} onClick={onCancel}><X size={17}/></button>
+        </header>
+        <div className="kovosfx-picker-tools">
+          <div className="kovosfx-picker-shortcuts">
+            {windows && <button type="button" className="kovosfx-secondary-button" disabled={loading || nativeBusy} onClick={() => navigate("")}><HardDrive size={14}/> Drives</button>}
+            <button type="button" className="kovosfx-secondary-button" disabled={loading || nativeBusy || !os} onClick={() => navigate(os.homedir())}><Home size={14}/> Home</button>
+            {currentFolder && <button type="button" className="kovosfx-secondary-button" disabled={loading || nativeBusy} onClick={() => navigate(currentFolder)}><FolderOpen size={14}/> Current</button>}
+          </div>
+          <form className="kovosfx-picker-address" onSubmit={(event) => { event.preventDefault(); openAddress(); }}>
+            <button type="button" className="kovosfx-icon-button" title="Parent folder" aria-label="Parent folder" disabled={loading || nativeBusy || !location || (!windows && path && path.dirname(location) === location)} onClick={up}><ArrowUp size={17}/></button>
+            <input ref={addressRef} aria-label="Folder path" placeholder={windows ? "This PC / enter a folder path" : "Enter a folder path"} value={address} disabled={loading || nativeBusy} spellCheck={false} onChange={(event) => setAddress(event.target.value)}/>
+            <button type="submit" className="kovosfx-secondary-button" disabled={loading || nativeBusy || !address.trim()}>Go</button>
+          </form>
+        </div>
+        <div className="kovosfx-picker-list-head"><span>{location ? "Folders" : "Available drives"}</span><span>{reading ? "Reading…" : `${entries.length} found`}</span></div>
+        <div className="kovosfx-picker-list" aria-busy={reading}>
+          {reading ? <div className="kovosfx-picker-empty"><RefreshCw size={18} className="kovosfx-spinning"/> Reading folders…</div> : entries.length ? entries.map((entry) => (
+            <button type="button" key={entry.path} className="kovosfx-picker-row" disabled={loading || nativeBusy} onClick={() => navigate(entry.path)} title={entry.path}>
+              {location ? <FolderOpen size={17}/> : <HardDrive size={17}/>}<span>{entry.name}</span><ChevronRight size={15}/>
+            </button>
+          )) : <div className="kovosfx-picker-empty"><FolderOpen size={22}/><span>{browseError ? "Choose another location." : "No subfolders here."}</span>{!browseError && location && <small>You can still select this folder.</small>}</div>}
+        </div>
+        {(browseError || error) && <div className="kovosfx-picker-error" role="alert"><AlertCircle size={15}/><span>{browseError || error}</span></div>}
+        <div className="kovosfx-picker-footer">
+          <div className="kovosfx-picker-selected"><FolderOpen size={15}/><span title={location}>{location || "Select a drive to continue"}</span></div>
+          <div className="kovosfx-picker-actions">
+            <button type="button" className="kovosfx-text-button" disabled={loading || nativeBusy} onClick={openNative} title="Optional native dialog; it may appear behind Premiere">{nativeBusy ? "Windows dialog open…" : "Windows dialog"}</button>
+            <div className="kovosfx-picker-confirm">
+              <button type="button" className="kovosfx-secondary-button" disabled={loading || nativeBusy} onClick={onCancel}>Cancel</button>
+              <button type="button" className="kovosfx-primary-button" disabled={!canSelect} onClick={() => onSelect(location)}>{loading ? <RefreshCw size={15} className="kovosfx-spinning"/> : <Check size={15}/>} {loading ? "Scanning…" : "Use folder"}</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function App() {
   const [folder, setFolder] = useState(() => {
     try {
@@ -528,7 +687,6 @@ function App() {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [showFolderInput, setShowFolderInput] = useState(false);
-  const [folderInput, setFolderInput] = useState(folder);
 
   const [ffmpegPath, setFfmpegPath] = useState(() => readSetting("kovosfx-ffmpeg"));
   const [ffmpegInput, setFfmpegInput] = useState(ffmpegPath);
@@ -700,7 +858,6 @@ function App() {
         signatureRef.current = librarySignature(result);
         setFolder(trimmed);
         if (trimmed !== folderPath || trimmed !== readSetting("kovosfx-folder")) setCategoryFilter("All categories");
-        setFolderInput(trimmed);
         setSounds(result);
         setLoading(false);
         setShowFolderInput(false);
@@ -728,24 +885,11 @@ function App() {
   }, [stopPreview]);
 
   const chooseFolder = useCallback(() => {
-    try {
-      const csInterface = new window.CSInterface();
-
-      csInterface.evalScript("kovosfxChooseFolder()", (result) => {
-        if (
-          result &&
-          result !== "undefined" &&
-          result !== "EvalScript error."
-        ) {
-          loadFolder(result);
-        } else {
-          setShowFolderInput(true);
-        }
-      });
-    } catch (_) {
-      setShowFolderInput(true);
-    }
-  }, [loadFolder]);
+    stopPreview();
+    setError("");
+    setShowSettings(false);
+    setShowFolderInput(true);
+  }, [stopPreview]);
 
   const toggleFavorite = useCallback((filePath) => {
     setFavorites((current) => {
@@ -1075,41 +1219,7 @@ function App() {
         </div>
       </section>
 
-      {showFolderInput && (
-        <section className="kovosfx-folder-dialog">
-          <div className="kovosfx-folder-dialog-heading">
-            <FolderOpen size={18} />
-            <span>Sound library folder</span>
-          </div>
-
-          <input
-            value={folderInput}
-            onChange={(event) => setFolderInput(event.target.value)}
-            placeholder="D:\\Sound Effects"
-            spellCheck={false}
-          />
-
-          <div className="kovosfx-folder-actions">
-            <button
-              type="button"
-              className="kovosfx-secondary-button"
-              onClick={() => setShowFolderInput(false)}
-            >
-              Cancel
-            </button>
-
-            <button
-              type="button"
-              className="kovosfx-primary-button"
-              onClick={() => loadFolder(folderInput)}
-            >
-              Load folder
-            </button>
-          </div>
-        </section>
-      )}
-
-      {!showFolderInput && !folder && (
+      {!folder && (
         <section className="kovosfx-empty-state">
           <div className="kovosfx-empty-icon">
             <FolderOpen size={30} />
@@ -1125,6 +1235,7 @@ function App() {
             type="button"
             className="kovosfx-primary-button"
             onClick={chooseFolder}
+            disabled={loading}
           >
             <FolderOpen size={16} />
             Choose folder
@@ -1133,9 +1244,10 @@ function App() {
           <button
             type="button"
             className="kovosfx-text-button"
-            onClick={() => setShowFolderInput(true)}
+            onClick={chooseFolder}
+            disabled={loading}
           >
-            Enter folder path manually
+            Enter folder path
           </button>
         </section>
       )}
@@ -1151,6 +1263,7 @@ function App() {
             type="button"
             className="kovosfx-text-button"
             onClick={chooseFolder}
+            disabled={loading}
           >
             Change
           </button>
@@ -1347,6 +1460,8 @@ function App() {
           {sounds.length} indexed
         </span>
       </footer>
+      {showFolderInput && <FolderPicker currentFolder={folder} loading={loading} error={error}
+        onClearError={() => setError("")} onCancel={() => { setShowFolderInput(false); setError(""); }} onSelect={loadFolder}/>}
     </main>
   );
 }
