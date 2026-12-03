@@ -21,10 +21,31 @@ const { execFile } = window.require
   ? window.require("child_process")
   : { execFile: null };
 
-const FFMPEG_PATH = "D:\\ffmpeg-9.0.2-essentials_build\\bin\\ffmpeg.exe";
+const nodeUrl = window.require ? window.require("url") : null;
+const crypto = window.require ? window.require("crypto") : null;
+const LEGACY_FFMPEG_PATH = "D:\\ffmpeg-9.0.2-essentials_build\\bin\\ffmpeg.exe";
+const MAX_WAVEFORM_JOBS = 3;
+const MAX_AUDIO_CACHE = 8;
+const REFRESH_INTERVAL = 30000;
+
+function readSetting(key, fallback = "") {
+  try { return window.localStorage.getItem(key) || fallback; }
+  catch (_) { return fallback; }
+}
+
+function ffmpegCommand(override) {
+  if (override) return override;
+  return fs && fs.existsSync(LEGACY_FFMPEG_PATH) ? LEGACY_FFMPEG_PATH : "ffmpeg";
+}
+
+function fsCall(method, ...args) {
+  return new Promise((resolve, reject) => {
+    fs[method](...args, (error, result) => error ? reject(error) : resolve(result));
+  });
+}
 const WAVEFORM_WIDTH = 600;
 const WAVEFORM_HEIGHT = 30;
-const WAVEFORM_CACHE_VERSION = 2;
+const WAVEFORM_CACHE_VERSION = 3;
 
 const AUDIO_EXTENSIONS = new Set([
   ".wav",
@@ -61,7 +82,7 @@ function ensureDirectory(directory) {
 }
 
 function getWaveformCachePaths(audioPath) {
-  const key = Buffer.from(audioPath.toLowerCase()).toString("base64url");
+  const key = crypto.createHash("sha256").update(audioPath).digest("hex");
   const folder = path.join(CACHE_ROOT, `v${WAVEFORM_CACHE_VERSION}`);
 
   return {
@@ -97,7 +118,7 @@ function readWaveformCache(audioPath) {
   }
 }
 
-function generateWaveform(audioPath) {
+function generateWaveform(audioPath, command) {
   return new Promise((resolve, reject) => {
     if (!fs || !path || !execFile) {
       reject(new Error("Filesystem access is unavailable."));
@@ -111,10 +132,6 @@ function generateWaveform(audioPath) {
       return;
     }
 
-    if (!fs.existsSync(FFMPEG_PATH)) {
-      reject(new Error(`FFmpeg was not found at: ${FFMPEG_PATH}`));
-      return;
-    }
 
     let stats;
     let cache;
@@ -129,8 +146,9 @@ function generateWaveform(audioPath) {
       return;
     }
 
-    const tempPng = `${cache.png}.tmp.png`;
-    const tempJson = `${cache.json}.tmp`;
+    const nonce = crypto.randomBytes(8).toString("hex");
+    const tempPng = `${cache.png}.${nonce}.tmp.png`;
+    const tempJson = `${cache.json}.${nonce}.tmp`;
 
     const args = [
       "-hide_banner",
@@ -147,7 +165,7 @@ function generateWaveform(audioPath) {
     ];
 
     execFile(
-      FFMPEG_PATH,
+      command,
       args,
       { windowsHide: true, timeout: 120000 },
       (error, stdout, stderr) => {
@@ -169,6 +187,10 @@ function generateWaveform(audioPath) {
             throw new Error("FFmpeg did not create a waveform image.");
           }
 
+          const latest = fs.statSync(audioPath);
+          if (latest.mtimeMs !== stats.mtimeMs || latest.size !== stats.size) {
+            throw new Error("Audio changed while its waveform was being generated.");
+          }
           fs.writeFileSync(
             tempJson,
             JSON.stringify({
@@ -186,6 +208,7 @@ function generateWaveform(audioPath) {
 
           resolve(cache.png);
         } catch (cacheError) {
+          [tempPng, tempJson].forEach((file) => { try { fs.unlinkSync(file); } catch (_) {} });
           reject(cacheError);
         }
       },
@@ -194,63 +217,66 @@ function generateWaveform(audioPath) {
 }
 
 const waveformJobs = new Map();
+const waveformQueue = [];
+let runningWaveforms = 0;
 
-function getOrCreateWaveformJob(audioPath) {
+function drainWaveforms() {
+  while (runningWaveforms < MAX_WAVEFORM_JOBS && waveformQueue.length) {
+    const task = waveformQueue.shift();
+    runningWaveforms++;
+    generateWaveform(task.audioPath, task.command)
+      .then(task.resolve, task.reject)
+      .finally(() => { runningWaveforms--; drainWaveforms(); });
+  }
+}
+
+function getOrCreateWaveformJob(audioPath, command, modified, size) {
   const cached = readWaveformCache(audioPath);
-
   if (cached) return Promise.resolve(cached);
-  if (waveformJobs.has(audioPath)) return waveformJobs.get(audioPath);
-
-  const job = generateWaveform(audioPath).finally(() => {
-    waveformJobs.delete(audioPath);
-  });
-
-  waveformJobs.set(audioPath, job);
+  const key = JSON.stringify([audioPath, command, modified, size]);
+  if (waveformJobs.has(key)) return waveformJobs.get(key);
+  const job = new Promise((resolve, reject) => {
+    waveformQueue.push({ audioPath, command, resolve, reject });
+  }).finally(() => waveformJobs.delete(key));
+  waveformJobs.set(key, job);
+  drainWaveforms();
   return job;
 }
 
-function scanAudioFolder(folderPath) {
+async function scanAudioFolder(folderPath, isCurrent = () => true) {
   const results = [];
-
-  function walk(directory) {
+  const pending = [folderPath];
+  while (pending.length && isCurrent()) {
+    const directory = pending.pop();
     let entries;
-
     try {
-      entries = fs.readdirSync(directory, { withFileTypes: true });
+      entries = await fsCall("readdir", directory, { withFileTypes: true });
     } catch (error) {
+      if (directory === folderPath) throw error;
       console.warn("[KOVOSFX] Could not read folder:", directory, error);
-      return;
+      continue;
     }
-
     for (const entry of entries) {
+      if (!isCurrent()) return [];
       const fullPath = path.join(directory, entry.name);
-
-      if (entry.isDirectory()) {
-        walk(fullPath);
-      } else if (entry.isFile() && isAudioFile(fullPath)) {
+      if (entry.isDirectory()) pending.push(fullPath);
+      else if (entry.isFile() && isAudioFile(fullPath)) {
         try {
-          const stats = fs.statSync(fullPath);
-
-          results.push({
-            path: fullPath,
-            name: getFileName(fullPath),
-            filename: entry.name,
-            category: getCategory(fullPath, folderPath),
-            size: stats.size,
-            modified: stats.mtimeMs,
-          });
+          const stats = await fsCall("stat", fullPath);
+          results.push({ path: fullPath, name: getFileName(fullPath),
+            filename: entry.name, category: getCategory(fullPath, folderPath),
+            size: stats.size, modified: stats.mtimeMs });
         } catch (error) {
           console.warn("[KOVOSFX] Could not inspect file:", fullPath, error);
         }
       }
     }
   }
+  return results.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.path.localeCompare(b.path));
+}
 
-  walk(folderPath);
-
-  return results.sort((a, b) =>
-    a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
-  );
+function librarySignature(items) {
+  return JSON.stringify(items.map(({ path, size, modified }) => [path, size, modified]));
 }
 
 function formatFileSize(bytes) {
@@ -260,16 +286,35 @@ function formatFileSize(bytes) {
 }
 
 function toFileUrl(filePath) {
-  return `file:///${filePath.replace(/\\/g, "/").replace(/^\/+/, "")}`;
+  if (nodeUrl && nodeUrl.pathToFileURL) return nodeUrl.pathToFileURL(filePath).href;
+  return `file:///${filePath.replace(/\\/g, "/").replace(/^\/+/, "").split("/").map((part, i) => i === 0 && /^[A-Za-z]:$/.test(part) ? part : encodeURIComponent(part)).join("/")}`;
 }
 
-function SoundWaveform({ sound, active, audio }) {
+function SoundWaveform({ sound, active, audio, command }) {
   const containerRef = useRef(null);
   const playedRef = useRef(null);
   const playheadRef = useRef(null);
-
+  const [visible, setVisible] = useState(false);
   const [waveformUrl, setWaveformUrl] = useState("");
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: "120px" });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const shouldLoad = visible;
 
   useEffect(() => {
     let cancelled = false;
@@ -277,11 +322,11 @@ function SoundWaveform({ sound, active, audio }) {
     setWaveformUrl("");
     setFailed(false);
 
-    if (!fs || !path || !sound?.path) return undefined;
+    if (!shouldLoad || !fs || !path || !sound?.path) return undefined;
 
-    getOrCreateWaveformJob(sound.path)
+    getOrCreateWaveformJob(sound.path, command, sound.modified, sound.size)
       .then((pngPath) => {
-        if (!cancelled) setWaveformUrl(toFileUrl(pngPath));
+        if (!cancelled) setWaveformUrl(`${toFileUrl(pngPath)}?v=${sound.modified}-${sound.size}`);
       })
       .catch((error) => {
         if (cancelled) return;
@@ -298,7 +343,7 @@ function SoundWaveform({ sound, active, audio }) {
     return () => {
       cancelled = true;
     };
-  }, [sound?.path]);
+  }, [shouldLoad, sound?.path, sound?.modified, sound?.size, command]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -340,10 +385,14 @@ function SoundWaveform({ sound, active, audio }) {
       playhead.style.transform = `translate3d(${amount * width}px, 0, 0)`;
       playhead.style.opacity = active ? "1" : "0";
 
+    };
+
+    const tick = () => {
+      rafId = null;
+      if (cancelled) return;
+      update();
       if (active && audio && !audio.paused && !audio.ended) {
-        rafId = requestAnimationFrame(update);
-      } else {
-        rafId = null;
+        rafId = requestAnimationFrame(tick);
       }
     };
 
@@ -358,7 +407,8 @@ function SoundWaveform({ sound, active, audio }) {
       stopAnimation();
 
       if (active && audio) {
-        rafId = requestAnimationFrame(update);
+        update();
+        if (!audio.paused && !audio.ended) rafId = requestAnimationFrame(tick);
       } else {
         resetProgress();
       }
@@ -444,7 +494,7 @@ function SoundWaveform({ sound, active, audio }) {
       ) : (
         <div className="kovosfx-waveform-placeholder">
           <AudioLines size={15} />
-          {failed ? "Waveform unavailable" : "Generating waveform..."}
+          {failed ? "Waveform unavailable" : shouldLoad ? "Generating waveform..." : "Waveform"}
         </div>
       )}
     </div>
@@ -467,9 +517,8 @@ function App() {
 
   const [favorites, setFavorites] = useState(() => {
     try {
-      return JSON.parse(
-        window.localStorage.getItem("kovosfx-favorites") || "[]",
-      );
+      const saved = JSON.parse(window.localStorage.getItem("kovosfx-favorites") || "[]");
+      return Array.isArray(saved) ? saved.filter((value) => typeof value === "string") : [];
     } catch (_) {
       return [];
     }
@@ -481,41 +530,41 @@ function App() {
   const [showFolderInput, setShowFolderInput] = useState(false);
   const [folderInput, setFolderInput] = useState(folder);
 
+  const [ffmpegPath, setFfmpegPath] = useState(() => readSetting("kovosfx-ffmpeg"));
+  const [ffmpegInput, setFfmpegInput] = useState(ffmpegPath);
+  const [showSettings, setShowSettings] = useState(false);
+  const command = React.useMemo(() => ffmpegCommand(ffmpegPath), [ffmpegPath]);
+  const signatureRef = useRef("");
+  const manualScanRef = useRef(false);
+  const insertBusyRef = useRef(false);
+  const previewRequestRef = useRef(0);
   const audioRef = useRef(null);
   const audioCacheRef = useRef(new Map());
   const scanRequestRef = useRef(0);
   const hoverTimerRef = useRef(null);
 
-  useEffect(() => {
-    const handleSpacebar = (event) => {
-      if (event.code !== "Space") return;
-
-      const target = event.target;
-      const isEditable =
-        target instanceof HTMLElement &&
-        (target.isContentEditable ||
-          ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
-
-      if (isEditable) return;
-
-      event.preventDefault();
-      event.stopPropagation();
-    };
-
-    window.addEventListener("keydown", handleSpacebar, true);
-
-    return () => {
-      window.removeEventListener("keydown", handleSpacebar, true);
-    };
-  }, []);
-
   const getAudio = useCallback((filePath) => {
     const cache = audioCacheRef.current;
 
-    if (cache.has(filePath)) return cache.get(filePath);
+    if (cache.has(filePath)) {
+      const existing = cache.get(filePath);
+      cache.delete(filePath);
+      cache.set(filePath, existing);
+      return existing;
+    }
+    while (cache.size >= MAX_AUDIO_CACHE) {
+      const oldest = cache.keys().next().value;
+      const oldAudio = cache.get(oldest);
+      oldAudio.onended = null;
+      oldAudio.onerror = null;
+      oldAudio.pause();
+      oldAudio.removeAttribute("src");
+      oldAudio.load();
+      cache.delete(oldest);
+    }
 
     const audio = new Audio();
-    audio.preload = "auto";
+    audio.preload = "metadata";
     audio.src = toFileUrl(filePath);
 
     cache.set(filePath, audio);
@@ -524,6 +573,7 @@ function App() {
   }, []);
 
   const stopPreview = useCallback(() => {
+    previewRequestRef.current++;
     if (hoverTimerRef.current) {
       clearTimeout(hoverTimerRef.current);
       hoverTimerRef.current = null;
@@ -532,6 +582,8 @@ function App() {
     const audio = audioRef.current;
 
     if (audio) {
+      audio.onended = null;
+      audio.onerror = null;
       audio.pause();
 
       try {
@@ -555,6 +607,8 @@ function App() {
       const currentAudio = audioRef.current;
 
       if (currentAudio) {
+        currentAudio.onended = null;
+        currentAudio.onerror = null;
         currentAudio.pause();
 
         try {
@@ -562,6 +616,7 @@ function App() {
         } catch (_) {}
       }
 
+      const requestId = ++previewRequestRef.current;
       const audio = getAudio(sound.path);
 
       audioRef.current = audio;
@@ -572,14 +627,14 @@ function App() {
       } catch (_) {}
 
       audio.onended = () => {
-        if (audioRef.current === audio) {
+        if (audioRef.current === audio && previewRequestRef.current === requestId) {
           audioRef.current = null;
           setPlaying("");
         }
       };
 
       audio.onerror = () => {
-        if (audioRef.current === audio) {
+        if (audioRef.current === audio && previewRequestRef.current === requestId) {
           setError(`Could not preview "${sound.filename}".`);
           audioRef.current = null;
           setPlaying("");
@@ -589,7 +644,7 @@ function App() {
       audio.play().catch((playError) => {
         console.warn("[KOVOSFX] Audio preview failed:", playError);
 
-        if (audioRef.current === audio) {
+        if (audioRef.current === audio && previewRequestRef.current === requestId) {
           audioRef.current = null;
           setPlaying("");
         }
@@ -611,7 +666,7 @@ function App() {
     [startPreviewSound],
   );
 
-  const loadFolder = useCallback((folderPath) => {
+  const loadFolder = useCallback(async (folderPath) => {
     if (!fs || !path) {
       setError("Filesystem access is unavailable in this CEP panel.");
       return;
@@ -630,18 +685,21 @@ function App() {
     }
 
     const requestId = ++scanRequestRef.current;
+    manualScanRef.current = true;
+    stopPreview();
 
     setLoading(true);
     setError("");
     setStatus("Scanning sound effects...");
 
-    window.setTimeout(() => {
-      try {
-        const result = scanAudioFolder(trimmed);
+    try {
+        const result = await scanAudioFolder(trimmed, () => requestId === scanRequestRef.current);
 
         if (requestId !== scanRequestRef.current) return;
 
+        signatureRef.current = librarySignature(result);
         setFolder(trimmed);
+        if (trimmed !== folderPath || trimmed !== readSetting("kovosfx-folder")) setCategoryFilter("All categories");
         setFolderInput(trimmed);
         setSounds(result);
         setLoading(false);
@@ -664,9 +722,10 @@ function App() {
         setLoading(false);
         setError(scanError.message || "Could not scan that folder.");
         setStatus("");
+      } finally {
+        if (requestId === scanRequestRef.current) manualScanRef.current = false;
       }
-    }, 20);
-  }, []);
+  }, [stopPreview]);
 
   const chooseFolder = useCallback(() => {
     try {
@@ -706,16 +765,18 @@ function App() {
   }, []);
 
   const insertIntoPremiere = useCallback((sound) => {
-    if (!sound?.path) return;
+    if (!sound?.path || insertBusyRef.current) return;
+    insertBusyRef.current = true;
 
     try {
       const csInterface = new window.CSInterface();
-      const encodedPath = JSON.stringify(sound.path);
+      const encodedPath = JSON.stringify(sound.path).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 
       setStatus(`Inserting ${sound.filename}...`);
       setError("");
 
       csInterface.evalScript(`kovosfxInsertAudio(${encodedPath})`, (result) => {
+        insertBusyRef.current = false;
         if (
           result === "undefined" ||
           result === "EvalScript error." ||
@@ -751,6 +812,7 @@ function App() {
         setStatus(response.message || `Inserted ${sound.filename}`);
       });
     } catch (insertError) {
+      insertBusyRef.current = false;
       console.error("[KOVOSFX] Insert failed:", insertError);
 
       setError(
@@ -761,17 +823,24 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (folder && fs && fs.existsSync(folder)) {
-      loadFolder(folder);
+    if (folder && fs) {
+      if (fs.existsSync(folder)) loadFolder(folder);
+      else { setFolder(""); setError("Saved library folder was not found. Choose it again."); }
     }
 
     return () => {
+      scanRequestRef.current++;
+      previewRequestRef.current++;
+      manualScanRef.current = false;
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
       if (audioRef.current) audioRef.current.pause();
 
       audioCacheRef.current.forEach((audio) => {
         audio.pause();
-        audio.src = "";
+        audio.onended = null;
+        audio.onerror = null;
+        audio.removeAttribute("src");
+        audio.load();
       });
 
       audioCacheRef.current.clear();
@@ -791,34 +860,27 @@ function App() {
     let debounceTimer = null;
     let active = true;
 
-    const getSignature = (items) =>
-      items
-        .map((sound) => `${sound.path}|${sound.size}|${sound.modified}`)
-        .join("\n");
-
-    let lastSignature = "";
-
-    const refreshIfChanged = () => {
-      if (!active) return;
-
+    let refreshing = false;
+    let refreshAgain = false;
+    const refreshIfChanged = async () => {
+      if (!active || manualScanRef.current) return;
+      if (refreshing) { refreshAgain = true; return; }
+      const generation = scanRequestRef.current;
+      const valid = () => active && generation === scanRequestRef.current && !manualScanRef.current;
+      refreshing = true;
       try {
-        if (!fs.existsSync(folder)) return;
-
-        const updatedSounds = scanAudioFolder(folder);
-        const signature = getSignature(updatedSounds);
-
-        if (signature === lastSignature) return;
-
-        lastSignature = signature;
+        const updatedSounds = await scanAudioFolder(folder, valid);
+        if (!valid()) return;
+        const signature = librarySignature(updatedSounds);
+        if (signature === signatureRef.current) return;
+        signatureRef.current = signature;
         setSounds(updatedSounds);
-
-        setStatus(
-          `Library updated · ${updatedSounds.length} sound${
-            updatedSounds.length === 1 ? "" : "s"
-          }`,
-        );
+        setStatus(`Library updated · ${updatedSounds.length} sound${updatedSounds.length === 1 ? "" : "s"}`);
       } catch (refreshError) {
-        console.warn("[KOVOSFX] Automatic refresh failed:", refreshError);
+        if (valid()) console.warn("[KOVOSFX] Automatic refresh failed:", refreshError);
+      } finally {
+        refreshing = false;
+        if (refreshAgain && active) { refreshAgain = false; refreshIfChanged(); }
       }
     };
 
@@ -831,8 +893,6 @@ function App() {
     };
 
     try {
-      lastSignature = getSignature(scanAudioFolder(folder));
-
       watcher = fs.watch(folder, { recursive: true }, scheduleRefresh);
 
       watcher.on("error", (watchError) => {
@@ -848,7 +908,7 @@ function App() {
       );
     }
 
-    const intervalId = window.setInterval(refreshIfChanged, 5000);
+    const intervalId = window.setInterval(refreshIfChanged, REFRESH_INTERVAL);
 
     return () => {
       active = false;
@@ -865,6 +925,8 @@ function App() {
     };
   }, [folder]);
 
+  const favoriteSet = React.useMemo(() => new Set(favorites), [favorites]);
+  const soundPaths = React.useMemo(() => new Set(sounds.map((sound) => sound.path)), [sounds]);
   const categories = Array.from(
     new Set(sounds.map((sound) => sound.category || "Sounds")),
   ).sort((a, b) => a.localeCompare(b));
@@ -875,7 +937,7 @@ function App() {
     return sounds.filter((sound) => {
       if (
         categoryFilter === "__favorites__" &&
-        !favorites.includes(sound.path)
+        !favoriteSet.has(sound.path)
       ) {
         return false;
       }
@@ -899,7 +961,7 @@ function App() {
 
       return searchableText.includes(query);
     });
-  }, [sounds, favorites, categoryFilter, query]);
+  }, [sounds, favoriteSet, categoryFilter, query]);
 
   const groupedSounds = React.useMemo(() => {
     return filteredSounds.reduce((groups, sound) => {
@@ -910,7 +972,7 @@ function App() {
       groups[category].push(sound);
 
       return groups;
-    }, {});
+    }, Object.create(null));
   }, [filteredSounds]);
 
   return (
@@ -927,6 +989,7 @@ function App() {
           </div>
         </div>
 
+        <div className="kovosfx-header-actions">
         <button
           type="button"
           className="kovosfx-icon-button"
@@ -936,7 +999,30 @@ function App() {
         >
           <RefreshCw size={17} className={loading ? "kovosfx-spinning" : ""} />
         </button>
+        <button type="button" className="kovosfx-text-button" onClick={() => setShowSettings((open) => !open)} aria-expanded={showSettings}>Settings</button>
+        </div>
       </header>
+      {showSettings && (
+        <section className="kovosfx-folder-dialog">
+          <div className="kovosfx-folder-dialog-heading">FFmpeg settings</div>
+          <label htmlFor="kovosfx-ffmpeg">Executable path (blank = automatic)</label>
+          <input id="kovosfx-ffmpeg" value={ffmpegInput} onChange={(event) => setFfmpegInput(event.target.value)} placeholder="Path to ffmpeg.exe or leave blank" spellCheck={false} />
+          <div className="kovosfx-folder-actions">
+            <button type="button" className="kovosfx-secondary-button" onClick={() => {
+              if (!execFile) { setError("FFmpeg is unavailable outside CEP."); return; }
+              execFile(ffmpegCommand(ffmpegInput.trim()), ["-version"], { windowsHide: true, timeout: 10000 }, (err) => {
+                if (err) setError("Could not run FFmpeg. Check the executable path or PATH.");
+                else { setError(""); setStatus("FFmpeg is available."); }
+              });
+            }}>Test</button>
+            <button type="button" className="kovosfx-primary-button" onClick={() => {
+              const value = ffmpegInput.trim();
+              try { window.localStorage.setItem("kovosfx-ffmpeg", value); } catch (_) {}
+              setFfmpegPath(value); setShowSettings(false); setError("");
+            }}>Save</button>
+          </div>
+        </section>
+      )}
 
       <section className="kovosfx-toolbar">
         <div className="kovosfx-search">
@@ -974,7 +1060,7 @@ function App() {
               Favorites (
               {
                 favorites.filter((favorite) =>
-                  sounds.some((sound) => sound.path === favorite),
+                  soundPaths.has(favorite),
                 ).length
               }
               )
@@ -1143,7 +1229,7 @@ function App() {
                   <div className="kovosfx-sound-list">
                     {items.map((sound) => {
                       const isPlaying = playing === sound.path;
-                      const isFavorite = favorites.includes(sound.path);
+                      const isFavorite = favoriteSet.has(sound.path);
 
                       return (
                         <article
@@ -1237,6 +1323,7 @@ function App() {
 
                           <SoundWaveform
                             sound={sound}
+                            command={command}
                             active={isPlaying}
                             audio={isPlaying ? audioRef.current : null}
                           />

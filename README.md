@@ -23,7 +23,7 @@ A local sound effects library built by an editor, for editors.
 
 KOVOSFX is a custom Adobe Premiere Pro extension designed to streamline sound design and video editing. Built with React and Adobe CEP, it brings a local sound effects library directly into the editing workspace, allowing editors to find, audition, favorite, and place sounds without constantly switching between applications.
 
-The panel features a compact dark interface with lime-green accents, FFmpeg-generated waveforms, automatic library updates, and playhead-based timeline placement with audio overlap detection.
+The panel features a compact dark interface with red accents, FFmpeg-generated waveforms, automatic library updates, and playhead-based timeline placement with audio overlap detection.
 
 ---
 
@@ -31,14 +31,14 @@ The panel features a compact dark interface with lime-green accents, FFmpeg-gene
 
 - **Local Sound Library:** Recursively index audio files from a selected folder and group them by top-level subfolder.
 - **Search & Filtering:** Find sounds by name, filename, or category, with a dedicated favorites filter.
-- **Automatic Refresh:** Detect filesystem changes and periodically rescan the library every five seconds; manual refresh is also available.
+- **Automatic Refresh:** Detect filesystem changes and periodically rescan the library every 30 seconds as a fallback; manual refresh is also available.
 - **Persistent Preferences:** Remember the selected library folder and favorite sounds across panel sessions using local storage.
 - **Instant Auditioning:** Preview a sound by hovering over its card or using the playback button; stop preview with the same button.
-- **Audio Waveforms:** Generate waveform images with FFmpeg and display animated playback progress.
+- **Audio Waveforms:** Generate waveform images with FFmpeg as cards approach the viewport, with a maximum of three concurrent waveform jobs and animated playback progress.
 - **Waveform Caching:** Store generated waveform images and metadata locally in the system temporary directory.
 - **Timeline Integration:** Double-click a sound card to attempt placement at the current Premiere Pro playhead.
-- **Automatic Track Selection:** Find the first audio track with no overlapping clips for the intended sound duration; report an error when none is available.
-- **Project Organization:** Automatically create a `KOVOSFX` bin, reuse imported media, and move matching project items into the bin when necessary.
+- **Automatic Track Selection:** Find the first eligible audio track with no overlapping clips or transitions for the intended sound duration, skipping muted tracks and locked tracks when the host exposes the lock state. Verify placement before reporting success.
+- **Project Organization:** Automatically create a `KOVOSFX` bin, reuse existing imported media without moving it from its original project bin.
 - **Compact Interface:** Display filenames, file sizes, category counts, and library status in a responsive dark panel.
 
 ---
@@ -99,9 +99,9 @@ KOVOSFX/
 
 ### Requirements
 
-- Windows and Adobe Premiere Pro with legacy CEP extension support.
+- Windows and Adobe Premiere Pro with CEP 11 or newer (declared minimum; not runtime-certified).
 - A local folder of sound effects.
-- FFmpeg for waveform generation. The current implementation uses a fixed executable path; configure it as described below.
+- FFmpeg for waveform generation; configure it in the panel Settings or add it to PATH.
 - Node.js 22.13+ (22.x) or a compatible newer release (24+) and npm for frontend development. This is separate from the Node.js runtime embedded in CEP.
 
 ### 1. Clone the repository
@@ -113,15 +113,9 @@ cd kovosfx
 
 ### 2. Configure FFmpeg
 
-Install [FFmpeg](https://ffmpeg.org/download.html) and update the `FFMPEG_PATH` constant in `frontend/src/App.jsx` to point to the installed `ffmpeg.exe`.
+Install [FFmpeg](https://ffmpeg.org/download.html). After building and opening the panel, use **Settings** to enter the full path to `ffmpeg.exe`, test it, and save it. Leave the field blank to use automatic detection (the previous local installation path if present, otherwise `ffmpeg` on PATH). The setting is saved locally.
 
-The current default is:
-
-```javascript
-const FFMPEG_PATH = "D:\\ffmpeg-9.0.2-essentials_build\\bin\\ffmpeg.exe";
-```
-
-Waveforms will be unavailable if FFmpeg is missing from the configured location. The library and audio preview use separate functionality.
+If FFmpeg is unavailable, waveform generation may fail, but library browsing and supported audio previews do not depend on it.
 
 ### 3. Install dependencies and build
 
@@ -131,7 +125,7 @@ npm ci
 npm run build
 ```
 
-Vite writes the production panel to `../client/dist/`. A prebuilt bundle is included in the repository, but rebuilding is necessary after changing the source or FFmpeg path.
+Vite writes the production panel to `../client/dist/`. Rebuild after applying source updates; the previously committed bundle does not contain these changes. FFmpeg settings can be changed without rebuilding once the new panel is loaded.
 
 ### 4. Install the CEP extension
 
@@ -195,19 +189,31 @@ The regular browser preview does not provide the CEP filesystem or Premiere host
 
 ## 🔒 Privacy & Local Workflow
 
-KOVOSFX is designed for local sound libraries. The active application does not implement cloud uploads, remote audio storage, or account registration. The selected folder path and favorites are stored in local storage. Generated waveform images and cache metadata are saved under the system temporary directory in `kovosfx-waveforms/`.
+KOVOSFX is designed for local sound libraries. The active application does not implement cloud uploads, remote audio storage, or account registration. The selected folder path, FFmpeg executable preference, and favorites are stored in local storage. Generated waveform images and cache metadata are saved under the system temporary directory in `kovosfx-waveforms/`.
 
 ---
 
 ## 🚧 Compatibility & Development Status
 
-KOVOSFX is an experimental, unsigned CEP extension. The manifest declares CEP 9.0 or newer, but this is not a verified compatibility range: the modern React/Vite build and Node.js APIs may require a newer runtime and additional build adjustments. Premiere Pro support depends on the installed version. CEP is a legacy platform.
+KOVOSFX is an experimental, unsigned CEP extension. The manifest now declares CEP 11.0 or newer, and Vite targets Chrome 88. This is a provisional target, not a verified compatibility range. The build and embedded runtime must still be tested in Premiere. Premiere Pro support depends on the installed version. CEP is a legacy platform.
 
-- FFmpeg currently requires a machine-specific executable path.
-- Waveform generation and library scans may be resource-intensive for large collections.
-- Timeline placement includes overlap detection, but locked-track handling, time argument compatibility, source duration, and insertion verification need further testing.
-- Automatic bin organization may move previously imported media from existing project bins.
+- Waveform generation is lazy and limited to three concurrent processes, but the disk cache and rendered list are not yet size-limited.
+- The audio preview cache retains at most eight audio objects. Folder indexing is asynchronous.
+- Timeline placement has additional overlap and verification checks. Lock state may not be exposed in every host, and track channel compatibility, source duration and overwrite time units still require real Premiere testing. Test on a disposable sequence before editing important projects.
+- The numeric seconds convention from the original host script is retained. If placement cannot be verified, inspect the timeline before retrying; no automatic retry or rollback is performed.
 - No signed installer or verified cross-platform release is included.
+
+---
+
+## 🧪 Smoke Tests
+
+Run from the extension root with Node.js:
+
+```bash
+node tests/smoke.cjs
+```
+
+The tests exercise local scanning, URL encoding, waveform concurrency, cache behavior (requires FFmpeg on PATH), and mocked Premiere track selection and placement checks. They are not a substitute for building the frontend or testing in Premiere Pro.
 
 ---
 

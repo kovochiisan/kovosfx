@@ -925,3 +925,9 @@ button:disabled {
     transition-duration: 0.01ms !important;
   }
 }
+/* Compact controls for narrow CEP panels. */
+.kovosfx-header-actions { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+.kovosfx-header-actions .kovosfx-text-button { padding: 4px; font-size: 11px; }
+.kovosfx-header { gap: 6px; }
+.kovosfx-folder-dialog label { color: var(--muted); font-size: 11px; }
+@media (max-width: 340px) { .kovosfx-header { padding: 10px; } .kovosfx-brand { gap: 7px; } }

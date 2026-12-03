@@ -116,22 +116,13 @@ function kovosfxGetProjectItem(file, bin) {
   // Look for the item elsewhere in the project.
   projectItem = kovosfxFindItem(root, targetPath);
 
-  if (projectItem) {
-    projectItem.moveBin(bin);
-
-    projectItem = kovosfxFindItem(bin, targetPath);
-
-    if (projectItem) {
-      return projectItem;
-    }
-
-    throw new Error(
-      "Could not move the SFX into the KOVOSFX bin: " + file.name,
-    );
-  }
+  // Never reorganize media that the editor has already imported.
+  if (projectItem) return projectItem;
 
   // Import into KOVOSFX.
-  app.project.importFiles([targetPath], true, bin, false);
+  if (app.project.importFiles([targetPath], true, bin, false) === false) {
+    throw new Error("Premiere rejected the audio import: " + file.name);
+  }
 
   // Give Premiere time to register the imported item.
   for (var attempt = 0; attempt < 15; attempt++) {
@@ -147,15 +138,7 @@ function kovosfxGetProjectItem(file, bin) {
   // It may have imported into another bin.
   projectItem = kovosfxFindItem(root, targetPath);
 
-  if (projectItem) {
-    projectItem.moveBin(bin);
-
-    projectItem = kovosfxFindItem(bin, targetPath);
-
-    if (projectItem) {
-      return projectItem;
-    }
-  }
+  if (projectItem) return projectItem;
 
   throw new Error(
     "Premiere could not import or locate this audio file: " +
@@ -166,8 +149,8 @@ function kovosfxGetProjectItem(file, bin) {
 
 /* Get the duration of the source audio in seconds. */
 function kovosfxGetDuration(projectItem) {
-  var inPoint = projectItem.getInPoint();
-  var outPoint = projectItem.getOutPoint();
+  var inPoint = projectItem.getInPoint(2);
+  var outPoint = projectItem.getOutPoint(2);
 
   var duration = outPoint.seconds - inPoint.seconds;
 
@@ -179,28 +162,42 @@ function kovosfxGetDuration(projectItem) {
 }
 
 /* Return true if any audio clip overlaps the proposed interval. */
-function kovosfxTrackIsOccupied(track, startTime, endTime) {
-  var clips = track.clips;
-
-  for (var i = 0; i < clips.numItems; i++) {
-    var clip = clips[i];
-
+function kovosfxCollectionOverlaps(items, startTime, endTime) {
+  if (!items || typeof items.numItems !== "number") return true;
+  for (var i = 0; i < items.numItems; i++) {
+    var item = items[i];
     try {
-      var clipStart = clip.start.seconds;
-      var clipEnd = clip.end.seconds;
-
-      if (clipStart < endTime && clipEnd > startTime) {
-        return true;
-      }
-    } catch (e) {
-      /*
-       * If clip timing cannot be read, treat the track
-       * as occupied rather than risking replacement.
-       */
-      return true;
-    }
+      var a = item.start.seconds;
+      var b = item.end.seconds;
+      if (typeof a !== "number" || typeof b !== "number" || !isFinite(a) || !isFinite(b) || b <= a) return true;
+      if (a < endTime && b > startTime) return true;
+    } catch (e) { return true; }
   }
+  return false;
+}
 
+function kovosfxTrackIsOccupied(track, startTime, endTime) {
+  try {
+    if (!track || (track.mediaType && track.mediaType !== "Audio")) return true;
+    // Not all CEP hosts expose isLocked; do not rely on this check alone.
+    if (typeof track.isLocked === "function" && track.isLocked()) return true;
+    if (typeof track.isMuted === "function" && track.isMuted()) return true;
+    if (kovosfxCollectionOverlaps(track.clips, startTime, endTime)) return true;
+    if (track.transitions && kovosfxCollectionOverlaps(track.transitions, startTime, endTime)) return true;
+    return false;
+  } catch (e) { return true; }
+}
+
+function kovosfxVerifyPlacement(track, filePath, startTime, tolerance) {
+  var clips = track.clips;
+  for (var i = 0; i < clips.numItems; i++) {
+    try {
+      var clip = clips[i];
+      if (Math.abs(clip.start.seconds - startTime) <= tolerance &&
+          clip.end.seconds > clip.start.seconds && clip.projectItem &&
+          kovosfxNormalizePath(clip.projectItem.getMediaPath()) === kovosfxNormalizePath(filePath)) return true;
+    } catch (e) {}
+  }
   return false;
 }
 
@@ -243,6 +240,9 @@ function kovosfxInsertAudio(filePath) {
       });
     }
 
+    if (!/\.(wav|mp3|m4a|aac|aiff|aif|ogg|wma|opus)$/i.test(String(filePath))) {
+      return kovosfxResponse({ ok: false, error: "Unsupported audio extension." });
+    }
     var file = new File(filePath);
 
     if (!file.exists) {
@@ -270,6 +270,13 @@ function kovosfxInsertAudio(filePath) {
     var projectItem = kovosfxGetProjectItem(file, bin);
     var duration = kovosfxGetDuration(projectItem);
 
+    // Recheck sequence and position after potentially slow import.
+    if (!app.project.activeSequence || app.project.activeSequence.sequenceID !== sequence.sequenceID) {
+      return kovosfxResponse({ ok: false, error: "Active sequence changed during import. Try again." });
+    }
+    if (sequence.getPlayerPosition().seconds !== playheadSeconds) {
+      return kovosfxResponse({ ok: false, error: "Playhead moved during import. Try again." });
+    }
     var trackIndex = kovosfxFindFreeTrack(sequence, playheadSeconds, duration);
 
     if (trackIndex < 0) {
@@ -297,6 +304,11 @@ function kovosfxInsertAudio(filePath) {
       });
     }
 
+    // Preserve the original numeric-seconds call convention (Adobe sample typings).
+    // Host versions differ; never retry automatically with a different time unit.
+    if (kovosfxTrackIsOccupied(track, playheadSeconds, playheadSeconds + duration)) {
+      return kovosfxResponse({ ok: false, error: "The target interval is no longer free." });
+    }
     var inserted = track.overwriteClip(projectItem, playheadSeconds);
 
     if (inserted === false) {
@@ -308,6 +320,11 @@ function kovosfxInsertAudio(filePath) {
       });
     }
 
+    var tolerance = Number(sequence.timebase) / 254016000000;
+    if (!isFinite(tolerance) || tolerance <= 0 || tolerance > 0.1) tolerance = 0.001;
+    if (!kovosfxVerifyPlacement(track, file.fsName, playheadSeconds, tolerance)) {
+      return kovosfxResponse({ ok: false, error: "Placement could not be verified. Inspect the timeline before retrying or use Undo if needed." });
+    }
     return kovosfxResponse({
       ok: true,
       message: "Inserted on A" + (trackIndex + 1) + " at the playhead.",
