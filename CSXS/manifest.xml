@@ -33,7 +33,7 @@
         <Extension Id="com.kovochiisan.kovosfx">
             <DispatchInfo>
                 <Resources>
-                    <MainPath>./client/index.html</MainPath>
+                    <MainPath>./client/dist/index.html</MainPath>
                     <ScriptPath>./host/host.jsx</ScriptPath>
 
                     <CEFCommandLine>
@@ -50,7 +50,7 @@
 
                 <UI>
                     <Type>Panel</Type>
-                    <Menu>KOVOSFX</Menu>
+                    <Menu>KovoSFX</Menu>
 
                     <Geometry>
                         <Size>
