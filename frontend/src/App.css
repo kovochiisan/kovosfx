@@ -981,3 +981,64 @@ button:disabled {
   .kovosfx-picker-footer { padding: 6px 10px; }
   .kovosfx-picker-title p { display: none; }
 }
+
+/* Library refinement — compact, native-looking CEP controls. */
+.kovosfx-picker { max-width: 560px; max-height: 620px; }
+.kovosfx-picker-breadcrumbs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; white-space: nowrap; padding-bottom: 3px; scrollbar-width: thin; }
+.kovosfx-picker-breadcrumbs > svg { color: #666; flex-shrink: 0; }
+.kovosfx-picker-breadcrumbs > button { flex: 0 0 auto; max-width: 180px; overflow: hidden; text-overflow: ellipsis; color: #bcbcbc; border-radius: 4px; font-size: 11px; padding: 4px 5px; }
+.kovosfx-picker-breadcrumbs > button:hover { color: var(--red-bright); background: var(--red-soft); }
+.kovosfx-picker-breadcrumbs > button[aria-current] { color: #f4f4f4; font-weight: 700; opacity: 1; cursor: default; }
+.kovosfx-picker-filter-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.kovosfx-picker-filter { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; padding: 0 8px; height: 32px; border: 1px solid #343434; border-radius: 7px; background: #0b0b0b; color: #929292; }
+.kovosfx-picker-filter:focus-within { border-color: #86343a; }
+.kovosfx-picker-filter svg { flex-shrink: 0; }
+.kovosfx-picker-filter input { flex: 1; width: 0; min-width: 0; outline: none; background: transparent; color: var(--text); font-size: 11px; }
+.kovosfx-picker-filter button { display: grid; place-items: center; padding: 4px; }
+.kovosfx-picker-filter-row select { width: 94px; max-width: 38%; height: 32px; padding: 0 6px; color: #ddd; background: #1b1b1b; border: 1px solid #343434; border-radius: 7px; font-size: 11px; }
+.kovosfx-picker-list::-webkit-scrollbar, .kovosfx-folder-dialog::-webkit-scrollbar { width: 8px; }
+.kovosfx-picker-breadcrumbs::-webkit-scrollbar { height: 5px; }
+.kovosfx-picker-list::-webkit-scrollbar-thumb, .kovosfx-folder-dialog::-webkit-scrollbar-thumb, .kovosfx-picker-breadcrumbs::-webkit-scrollbar-thumb { background: #494949; border-radius: 8px; }
+.kovosfx-picker-list::-webkit-scrollbar-track, .kovosfx-picker-breadcrumbs::-webkit-scrollbar-track { background: transparent; }
+.kovosfx-picker-summary { font-size: 10px; color: #aaa; line-height: 1.4; }
+.kovosfx-picker-selected { color: #c0c0c0; }
+.kovosfx-picker-confirm { flex: 0 0 auto; }
+.kovosfx-folder-dialog { flex: 0 1 auto; min-height: 0; max-height: 52%; overflow-y: auto; gap: 8px; }
+.kovosfx-preview-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.kovosfx-preview-option strong { color: var(--red-bright); }
+.kovosfx-folder-dialog .kovosfx-preview-option input[type="checkbox"] { width: 16px; height: 16px; padding: 0; accent-color: var(--red); flex-shrink: 0; }
+.kovosfx-folder-dialog input.kovosfx-volume-slider { height: 20px; padding: 0; accent-color: var(--red); background: transparent; border: 0; cursor: pointer; }
+.kovosfx-results-count { align-items: center; gap: 5px; }
+.kovosfx-page-quick { display: flex; align-items: center; flex-shrink: 0; gap: 3px; color: #aaa; }
+.kovosfx-page-quick .kovosfx-icon-button { width: 25px; height: 25px; border-color: #303030; border-radius: 5px; }
+.kovosfx-pagination { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 10px 0; color: #b5b5b5; font-size: 11px; }
+.kovosfx-pagination button { min-height: 30px; font-size: 11px; }
+.kovosfx-insert-button { background: #191919; border-color: #353535; }
+.kovosfx-stop-preview { padding: 2px 0; font-size: 10px; }
+.kovosfx-waveform-seek { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 4; opacity: 0; cursor: ew-resize; }
+.kovosfx-waveform:focus-within { outline: 2px solid var(--red); outline-offset: 1px; }
+@media (min-width: 850px) { .kovosfx-sound-list { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 400px) {
+  .kovosfx-sound-list { grid-template-columns: minmax(0, 1fr); }
+  .kovosfx-picker-overlay { padding: 5px; }
+  .kovosfx-picker-header, .kovosfx-picker-tools, .kovosfx-picker-footer { padding: 8px; }
+  .kovosfx-picker-list { margin: 0 8px; }
+  .kovosfx-picker-summary { width: 100%; }
+  .kovosfx-picker-confirm { margin-left: 0; width: 100%; }
+  .kovosfx-picker-confirm button { flex: 1; }
+  .kovosfx-picker-title p { display: none; }
+  .kovosfx-picker-symbol { width: 30px; height: 30px; flex-basis: 30px; }
+  .kovosfx-header { min-height: 55px; padding: 8px 10px; }
+  .kovosfx-toolbar { padding: 8px; }
+}
+@media (max-height: 480px) {
+  .kovosfx-picker-overlay { padding: 4px; }
+  .kovosfx-picker-header { padding: 5px 8px; }
+  .kovosfx-picker-title p { display: none; }
+  .kovosfx-picker-symbol { width: 28px; height: 28px; flex-basis: 28px; }
+  .kovosfx-picker-tools { padding: 5px 8px; gap: 4px; }
+  .kovosfx-picker-footer { padding: 5px 8px; }
+  .kovosfx-picker-selected { display: none; }
+  .kovosfx-picker-list-head { padding-bottom: 3px; }
+  .kovosfx-picker-row { min-height: 29px; padding: 4px 6px; }
+}

@@ -15,6 +15,7 @@ import {
   ChevronRight,
   HardDrive,
   Home,
+  Plus,
 } from "lucide-react";
 import "./App.css";
 
@@ -31,6 +32,61 @@ const LEGACY_FFMPEG_PATH = "D:\\ffmpeg-9.0.2-essentials_build\\bin\\ffmpeg.exe";
 const MAX_WAVEFORM_JOBS = 3;
 const MAX_AUDIO_CACHE = 8;
 const REFRESH_INTERVAL = 30000;
+const PAGE_SIZE = 96;
+
+function previewVolume(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, Math.min(1, number)) : 0.8;
+}
+
+function normalizeSearch(value) {
+  return String(value).toLowerCase().replace(/[_-]+/g, " ").trim().split(/\s+/).filter(Boolean);
+}
+
+function matchesSearch(sound, query) {
+  const text = normalizeSearch([sound.name, sound.filename, sound.category].join(" ")).join(" ");
+  return normalizeSearch(query).every((word) => text.includes(word));
+}
+
+function paginateSounds(items, requestedPage, pageSize = PAGE_SIZE) {
+  const pageCount = Math.max(1, Math.ceil(items.length / pageSize));
+  const currentPage = Math.max(0, Math.min(requestedPage, pageCount - 1));
+  const groups = Object.create(null);
+  const counts = Object.create(null);
+  items.forEach((sound) => { const key = sound.category || "Sounds"; counts[key] = (counts[key] || 0) + 1; });
+  items.slice(currentPage * pageSize, (currentPage + 1) * pageSize).forEach((sound) => {
+    const key = sound.category || "Sounds";
+    if (!groups[key]) groups[key] = { items: [], total: counts[key] };
+    groups[key].items.push(sound);
+  });
+  return { pageCount, currentPage, groups };
+}
+
+function folderBreadcrumbs(folderPath, pathApi = path) {
+  if (!folderPath || !pathApi) return [];
+  const root = pathApi.parse(folderPath).root;
+  if (!root) return [];
+  const parts = folderPath.slice(root.length).split(pathApi.sep).filter(Boolean);
+  let current = root;
+  return [{ name: root, path: root }, ...parts.map((name) => {
+    current = pathApi.join(current, name);
+    return { name, path: current };
+  })];
+}
+
+function readRecentFolders() {
+  try {
+    const items = JSON.parse(readSetting("kovosfx-recent-folders", "[]"));
+    return Array.isArray(items) ? items.filter((item) => typeof item === "string" && item).slice(0, 6) : [];
+  } catch (_) { return []; }
+}
+
+function rememberFolder(folderPath) {
+  try {
+    const items = [folderPath, ...readRecentFolders().filter((item) => item !== folderPath)].slice(0, 6);
+    window.localStorage.setItem("kovosfx-recent-folders", JSON.stringify(items));
+  } catch (_) {}
+}
 
 function readSetting(key, fallback = "") {
   try { return window.localStorage.getItem(key) || fallback; }
@@ -300,6 +356,7 @@ function SoundWaveform({ sound, active, audio, command }) {
   const playheadRef = useRef(null);
   const [visible, setVisible] = useState(false);
   const [waveformUrl, setWaveformUrl] = useState("");
+  const seekRef = useRef(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -363,6 +420,7 @@ function SoundWaveform({ sound, active, audio, command }) {
       played.style.clipPath = "inset(0 100% 0 0)";
       playhead.style.transform = "translate3d(0, 0, 0)";
       playhead.style.opacity = "0";
+      if (seekRef.current) seekRef.current.value = "0";
     };
 
     const update = () => {
@@ -388,6 +446,7 @@ function SoundWaveform({ sound, active, audio, command }) {
       played.style.clipPath = `inset(0 ${(1 - amount) * 100}% 0 0)`;
       playhead.style.transform = `translate3d(${amount * width}px, 0, 0)`;
       playhead.style.opacity = active ? "1" : "0";
+      if (seekRef.current) seekRef.current.value = String(Math.round(amount * 1000));
 
     };
 
@@ -494,6 +553,7 @@ function SoundWaveform({ sound, active, audio, command }) {
               transform: "translate3d(0, 0, 0)",
             }}
           />
+          {active && audio && <input ref={seekRef} className="kovosfx-waveform-seek" type="range" min="0" max="1000" defaultValue="0" aria-label={`Seek preview of ${sound.name}`} title="Click to seek while previewing" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onInput={(event) => { if (Number.isFinite(audio.duration) && audio.duration > 0) { try { audio.currentTime = Number(event.currentTarget.value) / 1000 * audio.duration; } catch (_) {} } }}/>}
         </>
       ) : (
         <div className="kovosfx-waveform-placeholder">
@@ -513,10 +573,15 @@ function FolderPicker({ currentFolder, loading, error, onClearError, onCancel, o
   const [ready, setReady] = useState(false);
   const [reading, setReading] = useState(true);
   const [browseError, setBrowseError] = useState("");
-  const [nativeBusy, setNativeBusy] = useState(false);
+  const [folderSearch, setFolderSearch] = useState("");
+  const [directAudioCount, setDirectAudioCount] = useState(0);
+  const [recentFolders] = useState(readRecentFolders);
+  const crumbs = React.useMemo(() => folderBreadcrumbs(location), [location]);
+  const visibleEntries = entries.filter((entry) => entry.name.toLowerCase().includes(folderSearch.trim().toLowerCase()));
   const dialogRef = useRef(null);
   const addressRef = useRef(null);
-  const mountedRef = useRef(true);
+  const breadcrumbsRef = useRef(null);
+  useEffect(() => { if (breadcrumbsRef.current) breadcrumbsRef.current.scrollLeft = breadcrumbsRef.current.scrollWidth; }, [location]);
   const windows = os && os.platform() === "win32";
 
   const navigate = (target) => {
@@ -525,6 +590,8 @@ function FolderPicker({ currentFolder, loading, error, onClearError, onCancel, o
     setReady(false);
     setReading(true);
     setEntries([]);
+    setFolderSearch("");
+    setDirectAudioCount(0);
     setAddress(target);
     // A repeated location is already handled by the reload button / address submit.
     setLocation(target);
@@ -534,11 +601,9 @@ function FolderPicker({ currentFolder, loading, error, onClearError, onCancel, o
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
-    mountedRef.current = true;
     const previous = document.activeElement;
     if (addressRef.current) addressRef.current.focus();
     return () => {
-      mountedRef.current = false;
       if (previous && previous.isConnected && typeof previous.focus === "function") previous.focus();
     };
   }, []);
@@ -553,6 +618,7 @@ function FolderPicker({ currentFolder, loading, error, onClearError, onCancel, o
       try {
         if (!fs || !path) throw new Error("Local folder access is unavailable outside CEP.");
         let folders;
+        let directCount = 0;
         if (!location && windows) {
           const drives = Array.from({ length: 26 }, (_, i) => `${String.fromCharCode(65 + i)}:\\`);
           const found = await Promise.all(drives.map(async (drive) => {
@@ -563,11 +629,13 @@ function FolderPicker({ currentFolder, loading, error, onClearError, onCancel, o
         } else {
           if (!location || !path.isAbsolute(location)) throw new Error("Enter an absolute folder path.");
           const children = await fsCall("readdir", location, { withFileTypes: true });
+          directCount = children.filter((entry) => entry.isFile() && isAudioFile(entry.name)).length;
           folders = children.filter((entry) => entry.isDirectory()).map((entry) => ({ name: entry.name, path: path.join(location, entry.name) }));
           folders.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
         }
         if (!active) return;
         setEntries(folders);
+        setDirectAudioCount(directCount);
         setReady(Boolean(location));
       } catch (err) {
         if (active) setBrowseError(err.code === "EACCES" || err.code === "EPERM" ? "Access denied. Choose another folder." : err.code === "ENOENT" ? "Folder not found. Check the path." : err.message || "Could not open this folder.");
@@ -590,29 +658,13 @@ function FolderPicker({ currentFolder, loading, error, onClearError, onCancel, o
     if (parent !== location) navigate(parent);
     else if (windows) navigate("");
   };
-  const openNative = () => {
-    setNativeBusy(true);
-    setBrowseError("");
-    try {
-      const bridge = new window.CSInterface();
-      bridge.evalScript("kovosfxChooseFolder()", (result) => {
-        if (!mountedRef.current) return;
-        setNativeBusy(false);
-        if (typeof result === "string" && result && path && path.isAbsolute(result)) navigate(path.normalize(result));
-        else if (result && result !== "undefined" && result !== "null") setBrowseError("Windows folder picker is unavailable. Browse here instead.");
-      });
-    } catch (_) {
-      setNativeBusy(false);
-      setBrowseError("Windows folder picker is unavailable. Browse here instead.");
-    }
-  };
-  const canSelect = ready && !reading && !loading && !nativeBusy && address === location;
+  const canSelect = ready && !reading && !loading && address === location;
   return (
-    <div className="kovosfx-picker-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !loading && !nativeBusy) onCancel(); }}>
+    <div className="kovosfx-picker-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !loading) onCancel(); }}>
       <section ref={dialogRef} className="kovosfx-picker" role="dialog" aria-modal="true" aria-labelledby="kovosfx-picker-title" tabIndex={-1} onKeyDown={(event) => {
-        if (event.key === "Escape" && !loading && !nativeBusy) { event.preventDefault(); event.stopPropagation(); onCancel(); }
+        if (event.key === "Escape" && !loading) { event.preventDefault(); event.stopPropagation(); onCancel(); }
         if (event.key === "Tab") {
-          const controls = Array.from(dialogRef.current.querySelectorAll('button:not([disabled]), input:not([disabled])'));
+          const controls = Array.from(dialogRef.current.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled])'));
           const first = controls[0], last = controls[controls.length - 1];
           if (!first) { event.preventDefault(); dialogRef.current.focus(); }
           else if (event.shiftKey && (document.activeElement === first || !controls.includes(document.activeElement))) { event.preventDefault(); last.focus(); }
@@ -622,35 +674,45 @@ function FolderPicker({ currentFolder, loading, error, onClearError, onCancel, o
         <header className="kovosfx-picker-header">
           <div className="kovosfx-picker-symbol"><FolderOpen size={21} /></div>
           <div className="kovosfx-picker-title"><h2 id="kovosfx-picker-title">Select sound library</h2><p>Choose a folder to index your sound effects.</p></div>
-          <button type="button" className="kovosfx-icon-button" aria-label="Close folder picker" disabled={loading || nativeBusy} onClick={onCancel}><X size={17}/></button>
+          <button type="button" className="kovosfx-icon-button" aria-label="Close folder picker" disabled={loading} onClick={onCancel}><X size={17}/></button>
         </header>
         <div className="kovosfx-picker-tools">
           <div className="kovosfx-picker-shortcuts">
-            {windows && <button type="button" className="kovosfx-secondary-button" disabled={loading || nativeBusy} onClick={() => navigate("")}><HardDrive size={14}/> Drives</button>}
-            <button type="button" className="kovosfx-secondary-button" disabled={loading || nativeBusy || !os} onClick={() => navigate(os.homedir())}><Home size={14}/> Home</button>
-            {currentFolder && <button type="button" className="kovosfx-secondary-button" disabled={loading || nativeBusy} onClick={() => navigate(currentFolder)}><FolderOpen size={14}/> Current</button>}
+            {windows && <button type="button" className="kovosfx-secondary-button" disabled={loading} onClick={() => navigate("")}><HardDrive size={14}/> Drives</button>}
+            <button type="button" className="kovosfx-secondary-button" disabled={loading || !os} onClick={() => navigate(os.homedir())}><Home size={14}/> Home</button>
+            {currentFolder && <button type="button" className="kovosfx-secondary-button" disabled={loading} onClick={() => navigate(currentFolder)}><FolderOpen size={14}/> Current</button>}
           </div>
           <form className="kovosfx-picker-address" onSubmit={(event) => { event.preventDefault(); openAddress(); }}>
-            <button type="button" className="kovosfx-icon-button" title="Parent folder" aria-label="Parent folder" disabled={loading || nativeBusy || !location || (!windows && path && path.dirname(location) === location)} onClick={up}><ArrowUp size={17}/></button>
-            <input ref={addressRef} aria-label="Folder path" placeholder={windows ? "This PC / enter a folder path" : "Enter a folder path"} value={address} disabled={loading || nativeBusy} spellCheck={false} onChange={(event) => setAddress(event.target.value)}/>
-            <button type="submit" className="kovosfx-secondary-button" disabled={loading || nativeBusy || !address.trim()}>Go</button>
+            <button type="button" className="kovosfx-icon-button" title="Parent folder" aria-label="Parent folder" disabled={loading || !location || (!windows && path && path.dirname(location) === location)} onClick={up}><ArrowUp size={17}/></button>
+            <input ref={addressRef} aria-label="Folder path" placeholder={windows ? "This PC / enter a folder path" : "Enter a folder path"} value={address} disabled={loading} spellCheck={false} onChange={(event) => setAddress(event.target.value)}/>
+            <button type="submit" className="kovosfx-secondary-button" disabled={loading || !address.trim()}>Go</button>
           </form>
+          {crumbs.length > 0 && <nav ref={breadcrumbsRef} className="kovosfx-picker-breadcrumbs" aria-label="Folder location">
+            {crumbs.map((crumb, index) => <React.Fragment key={crumb.path}>
+              {index > 0 && <ChevronRight size={12}/>}
+              <button type="button" disabled={loading || index === crumbs.length - 1} title={crumb.path} aria-current={index === crumbs.length - 1 ? "location" : undefined} onClick={() => navigate(crumb.path)}>{crumb.name}</button>
+            </React.Fragment>)}
+          </nav>}
+          <div className="kovosfx-picker-filter-row">
+            <div className="kovosfx-picker-filter"><Search size={14}/><input aria-label="Filter folders" placeholder="Filter folders…" value={folderSearch} disabled={loading || reading} onChange={(event) => setFolderSearch(event.target.value)}/>{folderSearch && <button type="button" aria-label="Clear folder filter" onClick={() => setFolderSearch("")}><X size={13}/></button>}</div>
+            {recentFolders.length > 0 && <select aria-label="Recent library folders" title="Recent library folders" value="" disabled={loading} onChange={(event) => { if (event.target.value) navigate(event.target.value); }}><option value="">Recent</option>{recentFolders.map((item) => <option key={item} value={item}>{item}</option>)}</select>}
+          </div>
         </div>
-        <div className="kovosfx-picker-list-head"><span>{location ? "Folders" : "Available drives"}</span><span>{reading ? "Reading…" : `${entries.length} found`}</span></div>
+        <div className="kovosfx-picker-list-head"><span>{location ? "Folders" : "Available drives"}</span><span>{reading ? "Reading…" : `${visibleEntries.length}${folderSearch ? ` / ${entries.length}` : ""} found`}</span></div>
         <div className="kovosfx-picker-list" aria-busy={reading}>
-          {reading ? <div className="kovosfx-picker-empty"><RefreshCw size={18} className="kovosfx-spinning"/> Reading folders…</div> : entries.length ? entries.map((entry) => (
-            <button type="button" key={entry.path} className="kovosfx-picker-row" disabled={loading || nativeBusy} onClick={() => navigate(entry.path)} title={entry.path}>
+          {reading ? <div className="kovosfx-picker-empty"><RefreshCw size={18} className="kovosfx-spinning"/> Reading folders…</div> : visibleEntries.length ? visibleEntries.map((entry) => (
+            <button type="button" key={entry.path} className="kovosfx-picker-row" disabled={loading} onClick={() => navigate(entry.path)} title={entry.path}>
               {location ? <FolderOpen size={17}/> : <HardDrive size={17}/>}<span>{entry.name}</span><ChevronRight size={15}/>
             </button>
-          )) : <div className="kovosfx-picker-empty"><FolderOpen size={22}/><span>{browseError ? "Choose another location." : "No subfolders here."}</span>{!browseError && location && <small>You can still select this folder.</small>}</div>}
+          )) : <div className="kovosfx-picker-empty"><FolderOpen size={22}/><span>{browseError ? "Choose another location." : folderSearch ? "No matching folders." : "No subfolders here."}</span>{!browseError && location && <small>You can still select this folder.</small>}</div>}
         </div>
         {(browseError || error) && <div className="kovosfx-picker-error" role="alert"><AlertCircle size={15}/><span>{browseError || error}</span></div>}
         <div className="kovosfx-picker-footer">
           <div className="kovosfx-picker-selected"><FolderOpen size={15}/><span title={location}>{location || "Select a drive to continue"}</span></div>
           <div className="kovosfx-picker-actions">
-            <button type="button" className="kovosfx-text-button" disabled={loading || nativeBusy} onClick={openNative} title="Optional native dialog; it may appear behind Premiere">{nativeBusy ? "Windows dialog open…" : "Windows dialog"}</button>
+            <span className="kovosfx-picker-summary" title="Direct files only. Subfolders are indexed when you choose Use folder.">{ready ? `${directAudioCount} direct audio files · ${entries.length} subfolders` : ""}</span>
             <div className="kovosfx-picker-confirm">
-              <button type="button" className="kovosfx-secondary-button" disabled={loading || nativeBusy} onClick={onCancel}>Cancel</button>
+              <button type="button" className="kovosfx-secondary-button" disabled={loading} onClick={onCancel}>Cancel</button>
               <button type="button" className="kovosfx-primary-button" disabled={!canSelect} onClick={() => onSelect(location)}>{loading ? <RefreshCw size={15} className="kovosfx-spinning"/> : <Check size={15}/>} {loading ? "Scanning…" : "Use folder"}</button>
             </div>
           </div>
@@ -671,6 +733,10 @@ function App() {
 
   const [sounds, setSounds] = useState([]);
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const [hoverPreview, setHoverPreview] = useState(() => readSetting("kovosfx-hover-preview", "true") !== "false");
+  const [volume, setVolume] = useState(() => previewVolume(readSetting("kovosfx-preview-volume", "0.8")));
+  const resultsRef = useRef(null);
   const [playing, setPlaying] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("All categories");
 
@@ -776,6 +842,7 @@ function App() {
 
       const requestId = ++previewRequestRef.current;
       const audio = getAudio(sound.path);
+      audio.volume = volume;
 
       audioRef.current = audio;
       setPlaying(sound.path);
@@ -808,11 +875,12 @@ function App() {
         }
       });
     },
-    [getAudio],
+    [getAudio, volume],
   );
 
   const schedulePreview = useCallback(
     (sound) => {
+      if (!hoverPreview || playing === sound.path) return;
       if (hoverTimerRef.current) {
         clearTimeout(hoverTimerRef.current);
       }
@@ -821,7 +889,7 @@ function App() {
         startPreviewSound(sound);
       }, 180);
     },
-    [startPreviewSound],
+    [startPreviewSound, hoverPreview, playing],
   );
 
   const loadFolder = useCallback(async (folderPath) => {
@@ -859,11 +927,13 @@ function App() {
         setFolder(trimmed);
         if (trimmed !== folderPath || trimmed !== readSetting("kovosfx-folder")) setCategoryFilter("All categories");
         setSounds(result);
+        setPage(0);
         setLoading(false);
         setShowFolderInput(false);
 
         try {
           window.localStorage.setItem("kovosfx-folder", trimmed);
+          rememberFolder(trimmed);
         } catch (_) {}
 
         setStatus(
@@ -1069,6 +1139,15 @@ function App() {
     };
   }, [folder]);
 
+  useEffect(() => {
+    try { window.localStorage.setItem("kovosfx-preview-volume", String(volume)); } catch (_) {}
+    if (audioRef.current) audioRef.current.volume = volume;
+  }, [volume]);
+  useEffect(() => {
+    try { window.localStorage.setItem("kovosfx-hover-preview", String(hoverPreview)); } catch (_) {}
+    if (!hoverPreview && hoverTimerRef.current) { clearTimeout(hoverTimerRef.current); hoverTimerRef.current = null; }
+  }, [hoverPreview]);
+
   const favoriteSet = React.useMemo(() => new Set(favorites), [favorites]);
   const soundPaths = React.useMemo(() => new Set(sounds.map((sound) => sound.path)), [sounds]);
   const categories = Array.from(
@@ -1096,28 +1175,15 @@ function App() {
         return false;
       }
 
-      if (!query) return true;
-
-      const searchableText = [sound.name, sound.filename, sound.category]
-        .join(" ")
-        .replace(/[_-]+/g, " ")
-        .toLowerCase();
-
-      return searchableText.includes(query);
-    });
+      return matchesSearch(sound, query);
+    }).sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
   }, [sounds, favoriteSet, categoryFilter, query]);
 
-  const groupedSounds = React.useMemo(() => {
-    return filteredSounds.reduce((groups, sound) => {
-      const category = sound.category || "Sounds";
-
-      if (!groups[category]) groups[category] = [];
-
-      groups[category].push(sound);
-
-      return groups;
-    }, Object.create(null));
-  }, [filteredSounds]);
+  const { pageCount, currentPage, groups: groupedSounds } = React.useMemo(() => paginateSounds(filteredSounds, page), [filteredSounds, page]);
+  useEffect(() => { setPage(0); stopPreview(); }, [query, categoryFilter, folder, stopPreview]);
+  useEffect(() => { if (page !== currentPage) setPage(currentPage); }, [page, currentPage]);
+  useEffect(() => { if (resultsRef.current) resultsRef.current.scrollTop = 0; }, [currentPage, query, categoryFilter, folder]);
+  const goToPage = (next) => { stopPreview(); setPage(next); };
 
   return (
     <main className="kovosfx-app">
@@ -1143,11 +1209,15 @@ function App() {
         >
           <RefreshCw size={17} className={loading ? "kovosfx-spinning" : ""} />
         </button>
-        <button type="button" className="kovosfx-text-button" onClick={() => setShowSettings((open) => !open)} aria-expanded={showSettings}>Settings</button>
+        <button type="button" className="kovosfx-text-button" onClick={() => { stopPreview(); setShowSettings((open) => !open); }} aria-expanded={showSettings}>Settings</button>
         </div>
       </header>
       {showSettings && (
         <section className="kovosfx-folder-dialog">
+          <div className="kovosfx-folder-dialog-heading">Preview settings</div>
+          <label className="kovosfx-preview-option"><span>Preview on hover</span><input type="checkbox" checked={hoverPreview} onChange={(event) => setHoverPreview(event.target.checked)}/></label>
+          <label className="kovosfx-preview-option" htmlFor="kovosfx-volume"><span>Preview volume</span><strong>{Math.round(volume * 100)}%</strong></label>
+          <input className="kovosfx-volume-slider" id="kovosfx-volume" type="range" min="0" max="100" value={Math.round(volume * 100)} onChange={(event) => setVolume(Number(event.target.value) / 100)}/>
           <div className="kovosfx-folder-dialog-heading">FFmpeg settings</div>
           <label htmlFor="kovosfx-ffmpeg">Executable path (blank = automatic)</label>
           <input id="kovosfx-ffmpeg" value={ffmpegInput} onChange={(event) => setFfmpegInput(event.target.value)} placeholder="Path to ffmpeg.exe or leave blank" spellCheck={false} />
@@ -1288,7 +1358,7 @@ function App() {
       )}
 
       {folder && (
-        <section className="kovosfx-results">
+        <section className="kovosfx-results" ref={resultsRef}>
           {loading ? (
             <div className="kovosfx-loading-state">
               <RefreshCw size={20} className="kovosfx-spinning" />
@@ -1327,16 +1397,21 @@ function App() {
                 <span>
                   {filteredSounds.length}{" "}
                   {filteredSounds.length === 1 ? "sound" : "sounds"}
+                  {pageCount > 1 && ` · ${currentPage * PAGE_SIZE + 1}–${Math.min((currentPage + 1) * PAGE_SIZE, filteredSounds.length)}`}
                 </span>
 
-                {categoryFilter === "__favorites__" && <span>Favorites</span>}
+                {pageCount > 1 ? <div className="kovosfx-page-quick" aria-label="Navigate sound pages">
+                  <button type="button" className="kovosfx-icon-button" title="Previous page" aria-label="Previous page" disabled={currentPage === 0} onClick={() => goToPage(currentPage - 1)}><ChevronRight size={15} style={{transform:"rotate(180deg)"}}/></button>
+                  <span>{currentPage + 1}/{pageCount}</span>
+                  <button type="button" className="kovosfx-icon-button" title="Next page" aria-label="Next page" disabled={currentPage >= pageCount - 1} onClick={() => goToPage(currentPage + 1)}><ChevronRight size={15}/></button>
+                </div> : categoryFilter === "__favorites__" && <span>Favorites</span>}
               </div>
 
-              {Object.entries(groupedSounds).map(([category, items]) => (
+              {Object.entries(groupedSounds).map(([category, { items, total }]) => (
                 <section className="kovosfx-category" key={category}>
                   <h2 className="kovosfx-category-title">
                     {category}
-                    <span>{items.length}</span>
+                    <span>{total}</span>
                   </h2>
 
                   <div className="kovosfx-sound-list">
@@ -1348,7 +1423,7 @@ function App() {
                         <article
                           key={sound.path}
                           className={`kovosfx-sound-card ${isPlaying ? "is-playing" : ""}`}
-                          onMouseEnter={() => schedulePreview(sound)}
+                          onMouseEnter={() => { if (!showSettings && !showFolderInput) schedulePreview(sound); }}
                           onMouseLeave={() => {
                             if (hoverTimerRef.current) {
                               clearTimeout(hoverTimerRef.current);
@@ -1356,7 +1431,7 @@ function App() {
                             }
                           }}
                           onDoubleClick={(event) => {
-                            if (event.target.closest("button")) return;
+                            if (event.target.closest("button, input, select")) return;
 
                             event.preventDefault();
                             stopPreview();
@@ -1432,6 +1507,7 @@ function App() {
                                 fill={isFavorite ? "currentColor" : "none"}
                               />
                             </button>
+                            <button type="button" className="kovosfx-insert-button" title="Insert at playhead" aria-label={`Insert ${sound.name} at playhead`} onClick={(event) => { event.stopPropagation(); stopPreview(); insertIntoPremiere(sound); }}><Plus size={14}/></button>
                           </div>
 
                           <SoundWaveform
@@ -1446,6 +1522,11 @@ function App() {
                   </div>
                 </section>
               ))}
+              {pageCount > 1 && <nav className="kovosfx-pagination" aria-label="Sound results pages">
+                <button type="button" className="kovosfx-secondary-button" disabled={currentPage === 0} onClick={() => goToPage(currentPage - 1)}>Previous</button>
+                <span>Page {currentPage + 1} of {pageCount}</span>
+                <button type="button" className="kovosfx-secondary-button" disabled={currentPage >= pageCount - 1} onClick={() => goToPage(currentPage + 1)}>Next</button>
+              </nav>}
             </>
           )}
         </section>
@@ -1453,7 +1534,7 @@ function App() {
 
       <footer className="kovosfx-footer">
         <span>KOVOSFX</span>
-        <span>Premiere Pro</span>
+        {playing ? <button type="button" className="kovosfx-text-button kovosfx-stop-preview" onClick={stopPreview}><Pause size={12}/> Stop preview</button> : <span>Premiere Pro</span>}
 
         <span>
           <Check size={12} />

@@ -30,13 +30,15 @@ The panel features a compact dark interface with red accents, FFmpeg-generated w
 ## ✨ Features
 
 - **Local Sound Library:** Recursively index audio files from a selected folder and group them by top-level subfolder.
-- **Search & Filtering:** Find sounds by name, filename, or category, with a dedicated favorites filter.
+- **Custom Folder Picker:** Browse drives and folders directly inside Premiere, navigate using breadcrumbs, filter subfolders, paste a path, and reopen recent library folders. The picker shows direct audio file and subfolder counts; indexing includes nested folders.
+- **Search & Filtering:** Find sounds by name, filename, or category using multiple search terms, with a dedicated favorites filter.
+- **Large Library Browsing:** Results are grouped by category and paginated at 96 sounds per page to limit rendered cards. Navigate using the top or bottom page controls.
 - **Automatic Refresh:** Detect filesystem changes and periodically rescan the library every 30 seconds as a fallback; manual refresh is also available.
 - **Persistent Preferences:** Remember the selected library folder and favorite sounds across panel sessions using local storage.
-- **Instant Auditioning:** Preview a sound by hovering over its card or using the playback button; stop preview with the same button.
+- **Instant Auditioning:** Preview a sound by hovering over its card or using the playback button. Set a persistent preview volume, disable hover playback, stop the current preview from the footer, and seek within the waveform of the playing sound.
 - **Audio Waveforms:** Generate waveform images with FFmpeg as cards approach the viewport, with a maximum of three concurrent waveform jobs and animated playback progress.
 - **Waveform Caching:** Store generated waveform images and metadata locally in the system temporary directory.
-- **Timeline Integration:** Double-click a sound card to attempt placement at the current Premiere Pro playhead.
+- **Timeline Integration:** Double-click a sound card or use its dedicated + button to attempt placement at the current Premiere Pro playhead.
 - **Automatic Track Selection:** Find the first eligible audio track with no overlapping clips or transitions for the intended sound duration, skipping muted tracks and locked tracks when the host exposes the lock state. Verify placement before reporting success.
 - **Project Organization:** Automatically create a `KOVOSFX` bin, reuse existing imported media without moving it from its original project bin.
 - **Compact Interface:** Display filenames, file sizes, category counts, and library status in a responsive dark panel.
@@ -155,12 +157,12 @@ Restart Premiere Pro and navigate to **Window > Extensions (Legacy) > KovoSFX**.
 
 ## 🎧 How to Use
 
-1. Choose your local sound effects folder or enter the folder path manually.
+1. Click **Choose folder** or **Change** to open the in-panel picker. Browse drives, navigate via breadcrumbs, search subfolders or select a recent library. Click **Use folder** to index it recursively.
 2. Search for a sound or filter by category or favorites.
-3. Hover over a sound card or click Play to audition it.
+3. Hover over a sound card or click Play to audition it. While playing, seek using the waveform; adjust preview volume or hover behavior in **Settings**.
 4. Click the heart icon to save a favorite.
 5. Open an active Premiere sequence and position the playhead.
-6. Double-click the sound card to attempt placement on the first available audio track.
+6. Double-click the sound card or click its **+** button to attempt placement on the first available audio track.
 
 The host script checks the intended insertion interval for overlapping clips and uses `overwriteClip()` to avoid intentional ripple edits. If no suitable track is found, add a compatible audio track and try again. Always verify placement in a test sequence before using it on important projects.
 
@@ -189,7 +191,7 @@ The regular browser preview does not provide the CEP filesystem or Premiere host
 
 ## 🔒 Privacy & Local Workflow
 
-KOVOSFX is designed for local sound libraries. The active application does not implement cloud uploads, remote audio storage, or account registration. The selected folder path, FFmpeg executable preference, and favorites are stored in local storage. Generated waveform images and cache metadata are saved under the system temporary directory in `kovosfx-waveforms/`.
+KOVOSFX is designed for local sound libraries. The active application does not implement cloud uploads, remote audio storage, or account registration. The selected folder path, up to six recent library paths, FFmpeg executable preference, preview volume, hover preference, and favorites are stored in local storage. Generated waveform images and cache metadata are saved under the system temporary directory in `kovosfx-waveforms/`.
 
 ---
 
@@ -197,7 +199,7 @@ KOVOSFX is designed for local sound libraries. The active application does not i
 
 KOVOSFX is an experimental, unsigned CEP extension. The manifest now declares CEP 11.0 or newer, and Vite targets Chrome 88. This is a provisional target, not a verified compatibility range. The build and embedded runtime must still be tested in Premiere. Premiere Pro support depends on the installed version. CEP is a legacy platform.
 
-- Waveform generation is lazy and limited to three concurrent processes, but the disk cache and rendered list are not yet size-limited.
+- Waveform generation is lazy and limited to three concurrent processes, and results are paginated. The disk cache is not yet size-limited.
 - The audio preview cache retains at most eight audio objects. Folder indexing is asynchronous.
 - Timeline placement has additional overlap and verification checks. Lock state may not be exposed in every host, and track channel compatibility, source duration and overwrite time units still require real Premiere testing. Test on a disposable sequence before editing important projects.
 - The numeric seconds convention from the original host script is retained. If placement cannot be verified, inspect the timeline before retrying; no automatic retry or rollback is performed.
@@ -211,9 +213,10 @@ Run from the extension root with Node.js:
 
 ```bash
 node tests/smoke.cjs
+node tests/ui-helpers.cjs
 ```
 
-The tests exercise local scanning, URL encoding, waveform concurrency, cache behavior (requires FFmpeg on PATH), and mocked Premiere track selection and placement checks. They are not a substitute for building the frontend or testing in Premiere Pro.
+The tests exercise local scanning, URL encoding, waveform concurrency, cache behavior (requires FFmpeg on PATH), and mocked Premiere track selection and placement checks. The UI helper tests cover folder breadcrumbs, search matching, preview volume limits, saved recent libraries and pagination. Neither suite tests live React rendering or actual Premiere host behavior.
 
 ---
 
