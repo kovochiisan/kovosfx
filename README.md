@@ -32,12 +32,13 @@ The panel features a compact dark interface with red accents, FFmpeg-generated w
 - **Local Sound Library:** Recursively index audio files from a selected folder and group them by top-level subfolder.
 - **Custom Folder Picker:** Browse drives and folders directly inside Premiere, navigate using breadcrumbs, filter subfolders, paste a path, and reopen recent library folders. The picker shows direct audio file and subfolder counts; indexing includes nested folders.
 - **Search & Filtering:** Find sounds by name, filename, or category using multiple search terms, with a dedicated favorites filter.
-- **Large Library Browsing:** Results are grouped by category and paginated at 96 sounds per page to limit rendered cards. Navigate using the top or bottom page controls.
+- **Large Library Browsing:** Continuous scrolling with virtualized, category-grouped rows. Only the visible rows plus a small buffer (and a focused row when needed) are mounted, with one, two or three columns based on panel width.
 - **Automatic Refresh:** Detect filesystem changes and periodically rescan the library every 30 seconds as a fallback; manual refresh is also available.
 - **Persistent Preferences:** Remember the selected library folder and favorite sounds across panel sessions using local storage.
 - **Instant Auditioning:** Preview a sound by hovering over its card or using the playback button. Set a persistent preview volume, disable hover playback, stop the current preview from the footer, and seek within the waveform of the playing sound.
 - **Audio Waveforms:** Generate waveform images with FFmpeg as cards approach the viewport, with a maximum of three concurrent waveform jobs and animated playback progress.
-- **Waveform Caching:** Store generated waveform images and metadata locally in the system temporary directory.
+- **Waveform Caching:** Store waveform images and metadata locally in the system temporary directory. Idle maintenance checks every 30 seconds and trims older entries to a target of 64 MiB or 3,000 entries, whichever is reached first. Settings includes a cache size estimate and a Clear cache button. In-flight and queued jobs defer maintenance; limits are not hard realtime quotas.
+- **Duration Labels:** Show estimated duration on loaded waveform cards using FFmpeg metadata, or the HTML audio duration when the sound is previewed. No separate process is launched to obtain the duration. Unsupported or unknown durations remain blank.
 - **Timeline Integration:** Double-click a sound card or use its dedicated + button to attempt placement at the current Premiere Pro playhead.
 - **Automatic Track Selection:** Find the first eligible audio track with no overlapping clips or transitions for the intended sound duration, skipping muted tracks and locked tracks when the host exposes the lock state. Verify placement before reporting success.
 - **Project Organization:** Automatically create a `KOVOSFX` bin, reuse existing imported media without moving it from its original project bin.
@@ -90,6 +91,8 @@ KOVOSFX/
 │   └── postcss.config.js
 ├── host/
 │   └── host.jsx               # Premiere project and timeline operations
+├── tests/                    # Smoke and UI helper tests
+├── installer/                # Windows package builder and installer scripts
 └── README.md
 ```
 
@@ -138,6 +141,16 @@ Close Premiere Pro. Copy the complete project folder into the current user's CEP
 ```
 
 If working directly in that installed project folder, no additional copy is needed after rebuilding.
+
+### Optional: Build a distributable Windows installer
+
+From the project root on Windows, after installing the frontend dependencies:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\installer\Build-Installer.ps1
+```
+
+The script rebuilds the panel, runs both test suites and creates `KOVOSFX_Windows_Installer.zip` on your Desktop (or pass `-OutputDirectory` to choose another location). It packages only the runtime files and installer, not the development dependencies or source tree. Recipients extract the ZIP and run `Install-KOVOSFX.cmd` after inspecting the source and closing Premiere. The per-user installer backs up existing runtime files and preserves the frontend and `.git` directory. It does not change the registry, bundle FFmpeg, or require npm on the recipient's PC. The Windows installer scripts have not been tested on Windows here. This is an unsigned development package, not a signed marketplace release.
 
 ### 5. Enable unsigned CEP extensions for development
 
@@ -199,11 +212,11 @@ KOVOSFX is designed for local sound libraries. The active application does not i
 
 KOVOSFX is an experimental, unsigned CEP extension. The manifest now declares CEP 11.0 or newer, and Vite targets Chrome 88. This is a provisional target, not a verified compatibility range. The build and embedded runtime must still be tested in Premiere. Premiere Pro support depends on the installed version. CEP is a legacy platform.
 
-- Waveform generation is lazy and limited to three concurrent processes, and results are paginated. The disk cache is not yet size-limited.
+- Waveform generation is lazy and limited to three concurrent processes, and results use virtualized scrolling. Unstarted waveform requests are skipped when no mounted card needs them. Cache maintenance runs when idle; usage can temporarily exceed the 64 MiB / 3,000-entry targets while work is pending. Clearing the cache removes generated files, not sounds; already displayed waveforms stay visible until remounted. Older metadata lacking duration is regenerated as needed.
 - The audio preview cache retains at most eight audio objects. Folder indexing is asynchronous.
 - Timeline placement has additional overlap and verification checks. Lock state may not be exposed in every host, and track channel compatibility, source duration and overwrite time units still require real Premiere testing. Test on a disposable sequence before editing important projects.
 - The numeric seconds convention from the original host script is retained. If placement cannot be verified, inspect the timeline before retrying; no automatic retry or rollback is performed.
-- No signed installer or verified cross-platform release is included.
+- A Windows ZIP installer builder is included. Windows setup, the new frontend build, and actual Premiere behavior still need verification. No signed installer or verified cross-platform release is included.
 
 ---
 
@@ -216,7 +229,7 @@ node tests/smoke.cjs
 node tests/ui-helpers.cjs
 ```
 
-The tests exercise local scanning, URL encoding, waveform concurrency, cache behavior (requires FFmpeg on PATH), and mocked Premiere track selection and placement checks. The UI helper tests cover folder breadcrumbs, search matching, preview volume limits, saved recent libraries and pagination. Neither suite tests live React rendering or actual Premiere host behavior.
+The tests exercise local scanning, URL encoding, waveform concurrency, cache behavior (requires FFmpeg on PATH), and mocked Premiere track selection and placement checks. The UI helper tests cover folder breadcrumbs, search matching, preview volume limits, saved recent libraries, virtual row geometry, responsive column breakpoints and duration formatting. The smoke suite also checks cache eviction, clearing, queue cancellation and FFmpeg-derived duration. Neither suite tests live React rendering or actual Premiere host behavior.
 
 ---
 

@@ -32,7 +32,61 @@ const LEGACY_FFMPEG_PATH = "D:\\ffmpeg-9.0.2-essentials_build\\bin\\ffmpeg.exe";
 const MAX_WAVEFORM_JOBS = 3;
 const MAX_AUDIO_CACHE = 8;
 const REFRESH_INTERVAL = 30000;
-const PAGE_SIZE = 96;
+const VIRTUAL_ROW_HEIGHT = 122;
+const VIRTUAL_HEADER_HEIGHT = 36;
+const VIRTUAL_OVERSCAN = 4;
+const CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const CACHE_MAX_ENTRIES = 3000;
+const CACHE_CHECK_INTERVAL = 30000;
+
+function virtualColumns(width) { return width <= 400 ? 1 : width < 850 ? 2 : 3; }
+
+function buildVirtualRows(items, columns) {
+  const groups = new Map();
+  items.forEach((sound) => {
+    const category = sound.category || "Sounds";
+    if (!groups.has(category)) groups.set(category, []);
+    groups.get(category).push(sound);
+  });
+  const rows = [];
+  let height = 0;
+  groups.forEach((sounds, category) => {
+    rows.push({ key: `heading:${category}`, top: height, height: VIRTUAL_HEADER_HEIGHT, category, total: sounds.length });
+    height += VIRTUAL_HEADER_HEIGHT;
+    for (let i = 0; i < sounds.length; i += columns) {
+      rows.push({ key: `row:${sounds[i].path}`, top: height, height: VIRTUAL_ROW_HEIGHT, items: sounds.slice(i, i + columns) });
+      height += VIRTUAL_ROW_HEIGHT;
+    }
+  });
+  return { rows, height };
+}
+
+function visibleVirtualRows(rows, top, viewport, overscan = VIRTUAL_OVERSCAN) {
+  const edge = (value) => {
+    let lo = 0, hi = rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (rows[mid].top + rows[mid].height <= value) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  return { start: Math.max(0, edge(top) - overscan), end: Math.min(rows.length, edge(top + Math.max(1, viewport)) + overscan + 1) };
+}
+
+function parseAudioDuration(text) {
+  const match = String(text || "").match(/Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/);
+  if (!match) return null;
+  const seconds = Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+}
+
+function formatDuration(seconds) {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return "";
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const rounded = Math.floor(seconds);
+  return `${Math.floor(rounded / 60)}:${String(rounded % 60).padStart(2, "0")}`;
+}
 
 function previewVolume(value) {
   const number = Number(value);
@@ -46,20 +100,6 @@ function normalizeSearch(value) {
 function matchesSearch(sound, query) {
   const text = normalizeSearch([sound.name, sound.filename, sound.category].join(" ")).join(" ");
   return normalizeSearch(query).every((word) => text.includes(word));
-}
-
-function paginateSounds(items, requestedPage, pageSize = PAGE_SIZE) {
-  const pageCount = Math.max(1, Math.ceil(items.length / pageSize));
-  const currentPage = Math.max(0, Math.min(requestedPage, pageCount - 1));
-  const groups = Object.create(null);
-  const counts = Object.create(null);
-  items.forEach((sound) => { const key = sound.category || "Sounds"; counts[key] = (counts[key] || 0) + 1; });
-  items.slice(currentPage * pageSize, (currentPage + 1) * pageSize).forEach((sound) => {
-    const key = sound.category || "Sounds";
-    if (!groups[key]) groups[key] = { items: [], total: counts[key] };
-    groups[key].items.push(sound);
-  });
-  return { pageCount, currentPage, groups };
 }
 
 function folderBreadcrumbs(folderPath, pathApi = path) {
@@ -166,11 +206,17 @@ function readWaveformCache(audioPath) {
     if (
       metadata.version !== WAVEFORM_CACHE_VERSION ||
       metadata.modified !== stats.mtimeMs ||
-      metadata.size !== stats.size
+      metadata.size !== stats.size ||
+      !Object.prototype.hasOwnProperty.call(metadata, "duration")
     ) {
       return null;
     }
 
+    // Touch only periodically to avoid writes on every visible-card refresh.
+    const pngStats = fs.statSync(cache.png);
+    if (Date.now() - pngStats.mtimeMs > 60000) {
+      try { const now = new Date(); fs.utimesSync(cache.png, now, now); } catch (_) {}
+    }
     return cache.png;
   } catch (error) {
     console.warn("[KOVOSFX] Could not read waveform cache:", error);
@@ -213,7 +259,8 @@ function generateWaveform(audioPath, command) {
     const args = [
       "-hide_banner",
       "-loglevel",
-      "error",
+      "info",
+      "-nostats",
       "-y",
       "-i",
       audioPath,
@@ -227,7 +274,7 @@ function generateWaveform(audioPath, command) {
     execFile(
       command,
       args,
-      { windowsHide: true, timeout: 120000 },
+      { windowsHide: true, timeout: 120000, maxBuffer: 1024 * 1024 },
       (error, stdout, stderr) => {
         if (error) {
           try {
@@ -257,6 +304,7 @@ function generateWaveform(audioPath, command) {
               version: WAVEFORM_CACHE_VERSION,
               modified: stats.mtimeMs,
               size: stats.size,
+              duration: parseAudioDuration(stderr),
             }),
           );
 
@@ -276,13 +324,68 @@ function generateWaveform(audioPath, command) {
   });
 }
 
+// Only manage our own cache filenames, never the selected audio library.
+async function maintainWaveformCache({ clear = false, maxBytes = CACHE_MAX_BYTES, maxEntries = CACHE_MAX_ENTRIES } = {}) {
+  if (!fs || !CACHE_ROOT) return { bytes: 0, entries: 0, removed: 0 };
+  const folder = path.join(CACHE_ROOT, `v${WAVEFORM_CACHE_VERSION}`);
+  for (const directory of [CACHE_ROOT, folder]) {
+    try { const st = await fsCall("lstat", directory); if (!st.isDirectory() || st.isSymbolicLink()) throw new Error("Unsafe waveform cache location."); }
+    catch (err) { if (err.code === "ENOENT") return { bytes: 0, entries: 0, removed: 0 }; throw err; }
+  }
+  const names = await fsCall("readdir", folder);
+  const entries = new Map();
+  for (const name of names) {
+    const match = name.match(/^([a-f0-9]{64})\.(png|json)$/);
+    const temp = /^[a-f0-9]{64}\.(?:png\.[a-f0-9]{16}\.tmp\.png|json\.[a-f0-9]{16}\.tmp)$/.test(name);
+    if (!match && !temp) continue;
+    const file = path.join(folder, name);
+    let stats;
+    try { stats = await fsCall("lstat", file); } catch (err) { if (err.code === "ENOENT") continue; throw err; }
+    if (!stats.isFile() || stats.isSymbolicLink()) continue;
+    if (temp) {
+      if (Date.now() - stats.mtimeMs > 3600000) { try { await fsCall("unlink", file); } catch (err) { if (err.code !== "ENOENT") throw err; } }
+      continue;
+    }
+    const item = entries.get(match[1]) || { files: [], bytes: 0, lastUsed: 0 };
+    item.files.push({ file, size: stats.size }); item.bytes += stats.size;
+    item.lastUsed = Math.max(item.lastUsed, stats.mtimeMs); entries.set(match[1], item);
+  }
+  const ordered = Array.from(entries.values()).sort((a, b) => a.lastUsed - b.lastUsed);
+  let bytes = ordered.reduce((n, entry) => n + entry.bytes, 0), count = ordered.length, removed = 0;
+  for (const entry of ordered) {
+    if (!clear && bytes <= maxBytes && count <= maxEntries && entry.files.length === 2) continue;
+    let deleted = 0;
+    for (const item of entry.files) {
+      try { await fsCall("unlink", item.file); deleted++; bytes -= item.size; }
+      catch (err) { if (err.code === "ENOENT") { deleted++; bytes -= item.size; } else throw err; }
+    }
+    if (deleted === entry.files.length) { count--; removed++; }
+  }
+  return { bytes, entries: count, removed };
+}
+
+function cachedWaveformDisplay(audioPath, pngPath) {
+  const meta = JSON.parse(fs.readFileSync(getWaveformCachePaths(audioPath).json, "utf8"));
+  return { url: `data:image/png;base64,${fs.readFileSync(pngPath).toString("base64")}`, duration: meta.duration };
+}
+
 const waveformJobs = new Map();
 const waveformQueue = [];
 let runningWaveforms = 0;
+let cacheMaintenance = false;
+
+async function runCacheMaintenance(clear = false) {
+  if (cacheMaintenance || runningWaveforms || waveformQueue.length) return null;
+  cacheMaintenance = true;
+  try { return await maintainWaveformCache({ clear }); }
+  finally { cacheMaintenance = false; drainWaveforms(); }
+}
 
 function drainWaveforms() {
+  if (cacheMaintenance) return;
   while (runningWaveforms < MAX_WAVEFORM_JOBS && waveformQueue.length) {
     const task = waveformQueue.shift();
+    if (!task.consumers.some((isCurrent) => isCurrent())) { task.reject(new Error("Waveform request cancelled.")); continue; }
     runningWaveforms++;
     generateWaveform(task.audioPath, task.command)
       .then(task.resolve, task.reject)
@@ -290,15 +393,17 @@ function drainWaveforms() {
   }
 }
 
-function getOrCreateWaveformJob(audioPath, command, modified, size) {
-  const cached = readWaveformCache(audioPath);
+function getOrCreateWaveformJob(audioPath, command, modified, size, isCurrent = () => true) {
+  const cached = !cacheMaintenance && readWaveformCache(audioPath);
   if (cached) return Promise.resolve(cached);
   const key = JSON.stringify([audioPath, command, modified, size]);
-  if (waveformJobs.has(key)) return waveformJobs.get(key);
+  const existing = waveformJobs.get(key);
+  if (existing) { existing.consumers.push(isCurrent); return existing.job; }
+  const consumers = [isCurrent];
   const job = new Promise((resolve, reject) => {
-    waveformQueue.push({ audioPath, command, resolve, reject });
+    waveformQueue.push({ audioPath, command, resolve, reject, consumers });
   }).finally(() => waveformJobs.delete(key));
-  waveformJobs.set(key, job);
+  waveformJobs.set(key, { job, consumers });
   drainWaveforms();
   return job;
 }
@@ -356,6 +461,7 @@ function SoundWaveform({ sound, active, audio, command }) {
   const playheadRef = useRef(null);
   const [visible, setVisible] = useState(false);
   const [waveformUrl, setWaveformUrl] = useState("");
+  const [duration, setDuration] = useState(null);
   const seekRef = useRef(null);
   const [failed, setFailed] = useState(false);
 
@@ -381,13 +487,18 @@ function SoundWaveform({ sound, active, audio, command }) {
     let cancelled = false;
 
     setWaveformUrl("");
+    setDuration(null);
     setFailed(false);
 
     if (!shouldLoad || !fs || !path || !sound?.path) return undefined;
 
-    getOrCreateWaveformJob(sound.path, command, sound.modified, sound.size)
+    getOrCreateWaveformJob(sound.path, command, sound.modified, sound.size, () => !cancelled)
       .then((pngPath) => {
-        if (!cancelled) setWaveformUrl(`${toFileUrl(pngPath)}?v=${sound.modified}-${sound.size}`);
+        if (!cancelled) {
+          const display = cachedWaveformDisplay(sound.path, pngPath);
+          setWaveformUrl(display.url);
+          setDuration(display.duration);
+        }
       })
       .catch((error) => {
         if (cancelled) return;
@@ -519,6 +630,14 @@ function SoundWaveform({ sound, active, audio, command }) {
     };
   }, [active, audio, waveformUrl]);
 
+  useEffect(() => {
+    if (!active || !audio) return undefined;
+    const updateDuration = () => { if (Number.isFinite(audio.duration) && audio.duration >= 0) setDuration(audio.duration); };
+    updateDuration();
+    audio.addEventListener("loadedmetadata", updateDuration);
+    return () => audio.removeEventListener("loadedmetadata", updateDuration);
+  }, [active, audio]);
+
   return (
     <div
       ref={containerRef}
@@ -561,6 +680,7 @@ function SoundWaveform({ sound, active, audio, command }) {
           {failed ? "Waveform unavailable" : shouldLoad ? "Generating waveform..." : "Waveform"}
         </div>
       )}
+      {formatDuration(duration) && <span className="kovosfx-duration" title="Audio duration">{formatDuration(duration)}</span>}
     </div>
   );
 }
@@ -733,7 +853,11 @@ function App() {
 
   const [sounds, setSounds] = useState([]);
   const [search, setSearch] = useState("");
-  const [page, setPage] = useState(0);
+  const [viewport, setViewport] = useState({ top: 0, height: 400, width: window.innerWidth || 360 });
+  const [focusedRow, setFocusedRow] = useState(null);
+  const [cacheInfo, setCacheInfo] = useState(null);
+  const [cacheBusy, setCacheBusy] = useState(false);
+  const virtualRef = useRef(null);
   const [hoverPreview, setHoverPreview] = useState(() => readSetting("kovosfx-hover-preview", "true") !== "false");
   const [volume, setVolume] = useState(() => previewVolume(readSetting("kovosfx-preview-volume", "0.8")));
   const resultsRef = useRef(null);
@@ -927,7 +1051,7 @@ function App() {
         setFolder(trimmed);
         if (trimmed !== folderPath || trimmed !== readSetting("kovosfx-folder")) setCategoryFilter("All categories");
         setSounds(result);
-        setPage(0);
+        if (resultsRef.current) resultsRef.current.scrollTop = 0;
         setLoading(false);
         setShowFolderInput(false);
 
@@ -1179,11 +1303,53 @@ function App() {
     }).sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
   }, [sounds, favoriteSet, categoryFilter, query]);
 
-  const { pageCount, currentPage, groups: groupedSounds } = React.useMemo(() => paginateSounds(filteredSounds, page), [filteredSounds, page]);
-  useEffect(() => { setPage(0); stopPreview(); }, [query, categoryFilter, folder, stopPreview]);
-  useEffect(() => { if (page !== currentPage) setPage(currentPage); }, [page, currentPage]);
-  useEffect(() => { if (resultsRef.current) resultsRef.current.scrollTop = 0; }, [currentPage, query, categoryFilter, folder]);
-  const goToPage = (next) => { stopPreview(); setPage(next); };
+  const columns = virtualColumns(viewport.width);
+  const layout = React.useMemo(() => buildVirtualRows(filteredSounds, columns), [filteredSounds, columns]);
+  const range = visibleVirtualRows(layout.rows, viewport.top, viewport.height);
+  const renderedRows = layout.rows.slice(range.start, range.end);
+  if (focusedRow && !renderedRows.some((row) => row.key === focusedRow)) {
+    const row = layout.rows.find((item) => item.key === focusedRow);
+    if (row) renderedRows.push(row);
+  }
+  renderedRows.sort((a, b) => a.top - b.top);
+  const measureViewport = useCallback(() => {
+    const results = resultsRef.current;
+    const list = virtualRef.current;
+    if (!results) return;
+    const top = list ? Math.max(0, results.getBoundingClientRect().top - list.getBoundingClientRect().top) : 0;
+    const next = { top, height: results.clientHeight, width: window.innerWidth || 360 };
+    setViewport((old) => old.top === next.top && old.height === next.height && old.width === next.width ? old : next);
+  }, []);
+  useEffect(() => {
+    if (resultsRef.current) resultsRef.current.scrollTop = 0;
+    setFocusedRow(null);
+    stopPreview();
+    measureViewport();
+  }, [query, categoryFilter, folder, stopPreview, measureViewport]);
+  useEffect(() => {
+    const el = resultsRef.current;
+    if (!el) return undefined;
+    measureViewport();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measureViewport);
+    if (observer) observer.observe(el);
+    window.addEventListener("resize", measureViewport);
+    return () => { if (observer) observer.disconnect(); window.removeEventListener("resize", measureViewport); };
+  }, [folder, loading, filteredSounds.length, measureViewport]);
+  const checkCache = useCallback(async (clear = false) => {
+    if (!fs) return;
+    if (clear) setCacheBusy(true);
+    try {
+      const result = await runCacheMaintenance(clear);
+      if (result) { setCacheInfo(result); if (clear) { setError(""); setStatus(`Cleared ${result.removed} waveform cache entries.`); } }
+      else if (clear) setError("Waveforms are still generating. Try clearing the cache again in a moment.");
+    } catch (err) { if (clear) setError(`Could not clear waveform cache: ${err.message}`); else console.warn("[KOVOSFX] Cache maintenance failed", err); }
+    finally { if (clear) setCacheBusy(false); }
+  }, []);
+  useEffect(() => {
+    checkCache();
+    const timer = window.setInterval(() => checkCache(), CACHE_CHECK_INTERVAL);
+    return () => window.clearInterval(timer);
+  }, [checkCache]);
 
   return (
     <main className="kovosfx-app">
@@ -1235,6 +1401,8 @@ function App() {
               setFfmpegPath(value); setShowSettings(false); setError("");
             }}>Save</button>
           </div>
+          <div className="kovosfx-folder-dialog-heading">Waveform cache</div>
+          <div className="kovosfx-cache-controls"><span>{cacheInfo ? `${formatFileSize(cacheInfo.bytes)} · ${cacheInfo.entries} entries (last check)` : "Waiting for idle cache check"}<small>Automatic cleanup: 64 MiB / 3,000 entries</small></span><button type="button" className="kovosfx-secondary-button" disabled={cacheBusy || !fs} onClick={() => checkCache(true)}>{cacheBusy ? "Clearing…" : "Clear cache"}</button></div>
         </section>
       )}
 
@@ -1358,7 +1526,7 @@ function App() {
       )}
 
       {folder && (
-        <section className="kovosfx-results" ref={resultsRef}>
+        <section className="kovosfx-results" ref={resultsRef} tabIndex={0} aria-label="Sound results, scroll to browse" onScroll={() => { if (hoverTimerRef.current) { clearTimeout(hoverTimerRef.current); hoverTimerRef.current = null; } measureViewport(); }}>
           {loading ? (
             <div className="kovosfx-loading-state">
               <RefreshCw size={20} className="kovosfx-spinning" />
@@ -1397,25 +1565,13 @@ function App() {
                 <span>
                   {filteredSounds.length}{" "}
                   {filteredSounds.length === 1 ? "sound" : "sounds"}
-                  {pageCount > 1 && ` · ${currentPage * PAGE_SIZE + 1}–${Math.min((currentPage + 1) * PAGE_SIZE, filteredSounds.length)}`}
                 </span>
-
-                {pageCount > 1 ? <div className="kovosfx-page-quick" aria-label="Navigate sound pages">
-                  <button type="button" className="kovosfx-icon-button" title="Previous page" aria-label="Previous page" disabled={currentPage === 0} onClick={() => goToPage(currentPage - 1)}><ChevronRight size={15} style={{transform:"rotate(180deg)"}}/></button>
-                  <span>{currentPage + 1}/{pageCount}</span>
-                  <button type="button" className="kovosfx-icon-button" title="Next page" aria-label="Next page" disabled={currentPage >= pageCount - 1} onClick={() => goToPage(currentPage + 1)}><ChevronRight size={15}/></button>
-                </div> : categoryFilter === "__favorites__" && <span>Favorites</span>}
+                {categoryFilter === "__favorites__" && <span>Favorites</span>}
               </div>
-
-              {Object.entries(groupedSounds).map(([category, { items, total }]) => (
-                <section className="kovosfx-category" key={category}>
-                  <h2 className="kovosfx-category-title">
-                    {category}
-                    <span>{total}</span>
-                  </h2>
-
-                  <div className="kovosfx-sound-list">
-                    {items.map((sound) => {
+              <div className="kovosfx-virtual-list" ref={virtualRef} style={{ height: layout.height }}>
+              {renderedRows.map((row) => row.items ? (
+                <div key={row.key} className="kovosfx-virtual-row kovosfx-sound-list" style={{ top: row.top, height: row.height, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }} onFocusCapture={() => setFocusedRow(row.key)} onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setFocusedRow((key) => key === row.key ? null : key); }}>
+                    {row.items.map((sound) => {
                       const isPlaying = playing === sound.path;
                       const isFavorite = favoriteSet.has(sound.path);
 
@@ -1519,14 +1675,9 @@ function App() {
                         </article>
                       );
                     })}
-                  </div>
-                </section>
-              ))}
-              {pageCount > 1 && <nav className="kovosfx-pagination" aria-label="Sound results pages">
-                <button type="button" className="kovosfx-secondary-button" disabled={currentPage === 0} onClick={() => goToPage(currentPage - 1)}>Previous</button>
-                <span>Page {currentPage + 1} of {pageCount}</span>
-                <button type="button" className="kovosfx-secondary-button" disabled={currentPage >= pageCount - 1} onClick={() => goToPage(currentPage + 1)}>Next</button>
-              </nav>}
+                </div>
+              ) : <h2 key={row.key} className="kovosfx-category-title kovosfx-virtual-heading" style={{ top: row.top, height: row.height }}>{row.category}<span>{row.total}</span></h2>)}
+              </div>
             </>
           )}
         </section>

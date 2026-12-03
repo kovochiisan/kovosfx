@@ -1042,3 +1042,13 @@ button:disabled {
   .kovosfx-picker-list-head { padding-bottom: 3px; }
   .kovosfx-picker-row { min-height: 29px; padding: 4px 6px; }
 }
+
+/* Virtual results: fixed-height rows keep scroll geometry predictable. */
+.kovosfx-virtual-list { position: relative; width: 100%; overflow-anchor: none; }
+.kovosfx-virtual-row { position: absolute; left: 0; right: 0; box-sizing: border-box; padding-bottom: 8px; align-items: stretch; }
+.kovosfx-virtual-row .kovosfx-sound-card { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; }
+.kovosfx-virtual-heading { position: absolute; left: 2px; right: 2px; margin: 0; }
+.kovosfx-results:focus-visible { outline: 1px solid var(--red); outline-offset: -1px; }
+.kovosfx-duration { position: absolute; z-index: 3; right: 3px; top: 3px; border-radius: 3px; padding: 1px 4px; background: rgba(12,12,12,.88); color: #e6e6e6; font-size: 9px; font-variant-numeric: tabular-nums; pointer-events: none; }
+.kovosfx-cache-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 11px; color: #c7c7c7; }
+.kovosfx-cache-controls small { display: block; margin-top: 3px; color: #969696; font-size: 10px; }

@@ -19,7 +19,7 @@ const bridge = { window: { require(name) {
   return require(name);
 }}, Buffer, console };
 vm.createContext(bridge);
-vm.runInContext(prefix + '\nObject.assign(this,{scanAudioFolder,getOrCreateWaveformJob,readWaveformCache,toFileUrl,librarySignature});', bridge);
+vm.runInContext(prefix + '\nObject.assign(this,{scanAudioFolder,getOrCreateWaveformJob,readWaveformCache,toFileUrl,librarySignature,maintainWaveformCache,cachedWaveformDisplay});', bridge);
 const host = vm.createContext({ console });
 vm.runInContext(fs.readFileSync(path.join(root,'host/host.jsx'),'utf8'), host);
 function collection(items) { items.numItems = items.length; return items; }
@@ -47,10 +47,22 @@ function wav(file, amplitude = 1000) {
       const duplicate=bridge.getOrCreateWaveformJob(items[0].path,'ffmpeg',items[0].modified,items[0].size);
       assert.equal(duplicate,jobs[0]);
       const outputs=await Promise.all(jobs); assert.equal(calls,6); assert.ok(peak<=3); outputs.forEach(f=>assert.ok(fs.statSync(f).size>0));
+      const display=bridge.cachedWaveformDisplay(items[0].path,outputs[0]);
+      assert.match(display.url,/^data:image\/png;base64,/); assert.ok(Math.abs(display.duration-1)<0.05);
       const first=items[0]; await bridge.getOrCreateWaveformJob(first.path,'ffmpeg',first.modified,first.size); assert.equal(calls,6);
       wav(first.path,2000); fs.utimesSync(first.path,new Date(),new Date(Date.now()+2000));
       assert.equal(bridge.readWaveformCache(first.path),null);
-      console.log('PASS: real FFmpeg output, 3-worker ceiling, deduplication, cache hit and invalidation');
+      const cacheDir=path.dirname(outputs[0]);
+      fs.writeFileSync(path.join(cacheDir,'keep.txt'),'not owned');
+      const key='a'.repeat(64);fs.writeFileSync(path.join(cacheDir,key+'.png'),'incomplete');
+      const cleaned=await bridge.maintainWaveformCache({maxEntries:2,maxBytes:1000000});
+      assert.ok(cleaned.entries<=2);assert.ok(cleaned.bytes<=1000000);assert.ok(!fs.existsSync(path.join(cacheDir,key+'.png')));
+      const cleared=await bridge.maintainWaveformCache({clear:true});assert.equal(cleared.entries,0);assert.ok(fs.existsSync(path.join(cacheDir,'keep.txt')));assert.ok(fs.existsSync(first.path));
+      const queued=items.slice(1).map((sound,i)=>bridge.getOrCreateWaveformJob(sound.path,'ffmpeg',sound.modified,sound.size,()=>i<3));
+      const done=await Promise.allSettled(queued);assert.equal(done.filter(x=>x.status==='fulfilled').length,3);assert.equal(done.filter(x=>x.status==='rejected').length,2);
+      assert.equal(calls,9);assert.ok(peak<=3);
+      const trimmed=await bridge.maintainWaveformCache({maxEntries:100,maxBytes:1});assert.equal(trimmed.entries,0);assert.equal(trimmed.bytes,0);
+      console.log('PASS: real FFmpeg waveform and duration, bounded workers, deduplication, cache hits/invalidation, cancellation, cache count/byte limits and safe clearing');
     } else console.log('SKIP: FFmpeg not on PATH');
     assert.equal(host.kovosfxTrackIsOccupied(track([clip(0,1)]),1,2),false);
     assert.equal(host.kovosfxTrackIsOccupied(track([clip(0,1.1)]),1,2),true);

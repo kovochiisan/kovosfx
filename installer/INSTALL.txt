@@ -1,0 +1,27 @@
+KOVOSFX - Windows development installer (unsigned CEP)
+
+1. Verify that the archive came from a trusted source. Extract the entire ZIP
+   outside the Adobe CEP extensions directory. Do not run scripts from the ZIP.
+2. Close Premiere Pro. Double-click Install-KOVOSFX.cmd and type INSTALL
+   when prompted. No administrator rights should be needed. The script backs
+   up any existing CSXS, host and client/dist runtime directories in
+   %LOCALAPPDATA%\KOVOSFX\Backups; frontend source and .git are preserved.
+3. Open Premiere Pro, then Window > Extensions (Legacy) > KovoSFX.
+4. This is an unsigned development extension, not a signed commercial installer.
+   CEP 11+ is the declared minimum. Check that your Premiere installation
+   actually supports CEP. If the panel does not appear, check the existing
+   CSXS.<version> registry key matching your installed CEP runtime under
+   HKEY_CURRENT_USER\Software\Adobe. For trusted unsigned development use,
+   PlayerDebugMode (REG_SZ) can be set to 1 in that specific key. The installer
+   does NOT enable this setting. Restore your previous setting when done.
+5. Install FFmpeg separately if needed and configure the executable in Settings.
+   It is not bundled. Node.js/npm are not required on the end user's PC.
+
+If Windows blocks the script, inspect the script and verify the source before
+unblocking the downloaded archive in its Properties and re-extracting. Do not
+change your system-wide execution policy or bypass organizational policies.
+
+To remove the panel, close Premiere and move the KOVOSFX directory out of
+%APPDATA%\Adobe\CEP\extensions. If it is also your development repository,
+keep a backup rather than deleting the folder. The installer does not remove
+preferences or audio files. No Premiere runtime test is performed by setup.
